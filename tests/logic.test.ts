@@ -1,0 +1,391 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildLocalFallbackBrief,
+  buildQuestionsFromPoints,
+  CHECKLIST_CATEGORIES,
+  clearProjectStorage,
+  createSampleDraft,
+  createVersion,
+  detectContradictions,
+  diffDrafts,
+  findVagueWords,
+  formatBriefMarkdown,
+  getProgressCounts,
+  hasTextChanged,
+  hydrateExtractedPoints,
+  mapMaskedQuoteToOriginal,
+  maskSensitiveText,
+  MAX_QUESTIONS,
+  parseHiddenNames,
+  preparePayloadForApi,
+  processQuestionReply,
+  separateChatLines,
+  splitBriefBuckets,
+  UNKNOWN_VALUE,
+  unmaskText,
+  validateExtractedJson,
+  verifyBriefPoint,
+  verifyBriefPoints,
+  type BriefPoint,
+  type ExtractedPoint,
+} from '../src/logic.ts';
+
+test('validateExtractedJson accepts valid strict schema and rejects bad JSON', () => {
+  const valid = validateExtractedJson({
+    points: [
+      {
+        id: '1',
+        category: 'pages',
+        text: 'Portfolio and Contact page',
+        status: 'confirmed',
+        quote: 'Portfolio and Contact page',
+      },
+    ],
+  });
+  assert.ok(valid);
+  assert.equal(valid.length, 1);
+
+  assert.equal(validateExtractedJson(null), null);
+  assert.equal(validateExtractedJson({ points: 'not-array' }), null);
+  assert.equal(
+    validateExtractedJson({
+      points: [{ id: '1', category: 'unknown-cat', text: 'x', status: 'confirmed', quote: 'x' }],
+    }),
+    null
+  );
+  assert.equal(
+    validateExtractedJson({
+      points: [{ id: '1', category: 'pages', text: 'x', status: 'invalid', quote: 'x' }],
+    }),
+    null
+  );
+});
+
+test('mapMaskedQuoteToOriginal verifies masked substring and maps position back to original', () => {
+  const clientText = 'Contact Maya at maya@alderstone.com before October 12.';
+  const { masked, segments } = maskSensitiveText(clientText, ['Maya']);
+
+  const span = mapMaskedQuoteToOriginal(
+    masked,
+    segments,
+    clientText,
+    'Contact [NAME_1] at [EMAIL_1]'
+  );
+  assert.ok(span);
+  assert.equal(span.start, 0);
+  assert.equal(span.quote, 'Contact Maya at maya@alderstone.com');
+  assert.equal(clientText.slice(span.start, span.end), span.quote);
+
+  const missingSpan = mapMaskedQuoteToOriginal(masked, segments, clientText, 'not in text');
+  assert.equal(missingSpan, null);
+});
+
+test('hydrateExtractedPoints never confirms an unverified quote and enforces 8 items', () => {
+  const clientText = 'We need a portfolio page before October 12.';
+  const { masked, segments, tokens } = maskSensitiveText(clientText, []);
+  const extracted: ExtractedPoint[] = [
+    {
+      id: '1',
+      category: 'pages',
+      text: 'Portfolio page',
+      status: 'confirmed',
+      quote: 'portfolio page',
+    },
+    {
+      id: '2',
+      category: 'deadline',
+      text: 'Before October 15',
+      status: 'confirmed',
+      quote: 'before October 15', // fabricated quote
+    },
+  ];
+
+  const points = hydrateExtractedPoints(clientText, masked, segments, extracted, tokens);
+  assert.equal(points.length, 8);
+  for (const cat of CHECKLIST_CATEGORIES) {
+    assert.ok(points.some((p) => p.category === cat));
+  }
+
+  const pages = points.find((p) => p.category === 'pages')!;
+  const deadline = points.find((p) => p.category === 'deadline')!;
+  const budget = points.find((p) => p.category === 'budget')!;
+
+  assert.equal(pages.status, 'confirmed');
+  assert.equal(deadline.status, 'unclear');
+  assert.equal(deadline.quote, '');
+  assert.equal(budget.status, 'missing');
+  assert.equal(budget.value, UNKNOWN_VALUE);
+});
+
+test('flags vague words (modern, simple, ASAP, quickly) as Unclear', () => {
+  const clientText = 'We want a modern, simple site built ASAP and quickly.';
+  assert.deepEqual(findVagueWords(clientText), ['modern', 'simple', 'ASAP', 'quickly']);
+
+  const point: BriefPoint = {
+    id: 'pt-pages',
+    category: 'pages',
+    label: 'Pages',
+    value: 'Modern simple site',
+    quote: 'modern, simple site',
+    spans: [],
+    status: 'confirmed',
+  };
+
+  const verified = verifyBriefPoint(clientText, point);
+  assert.equal(verified.status, 'unclear');
+  assert.match(verified.reason || '', /modern, simple/);
+});
+
+test('flags contradictions as Unclear and quotes both phrases', () => {
+  const clientText = 'We want no blog on the site. Actually, maybe a blog later would be nice.';
+  const contradictions = detectContradictions(clientText);
+  assert.equal(contradictions.length, 1);
+  assert.equal(contradictions[0].category, 'features');
+
+  const points = verifyBriefPoints(clientText, [
+    {
+      id: 'pt-features',
+      category: 'features',
+      label: 'Features',
+      value: 'Blog scope',
+      quote: 'no blog',
+      spans: [],
+      status: 'confirmed',
+    },
+  ]);
+
+  const features = points.find((p) => p.category === 'features')!;
+  assert.equal(features.status, 'unclear');
+  assert.ok(features.quote.includes('no blog'));
+  assert.ok(features.secondaryQuote?.includes('maybe a blog'));
+  assert.equal(features.spans.length, 2);
+});
+
+test('buildLocalFallbackBrief returns all 8 items and flags vague words locally', () => {
+  const clientText = 'We need a modern portfolio page and a contact form ASAP.';
+  const fallback = buildLocalFallbackBrief(clientText);
+
+  assert.equal(fallback.length, 8);
+  const pages = fallback.find((p) => p.category === 'pages')!;
+  const budget = fallback.find((p) => p.category === 'budget')!;
+  const hosting = fallback.find((p) => p.category === 'hosting')!;
+  const revisions = fallback.find((p) => p.category === 'revisions')!;
+  const dod = fallback.find((p) => p.category === 'definition of done')!;
+
+  assert.equal(pages.status, 'unclear');
+  assert.equal(budget.status, 'missing');
+  assert.equal(hosting.status, 'missing');
+  assert.equal(revisions.status, 'missing');
+  assert.equal(dod.status, 'unclear');
+});
+
+test('manual overrides preserve status and spans without reverting to missing/unclear', () => {
+  const clientText = 'Just a site.';
+  const manual: BriefPoint = {
+    id: 'pt-budget',
+    category: 'budget',
+    label: 'Budget',
+    value: '$5,000 confirmed on call',
+    quote: '',
+    spans: [],
+    status: 'confirmed',
+    isManualOverride: true,
+  };
+
+  const verified = verifyBriefPoint(clientText, manual);
+  assert.equal(verified.status, 'confirmed');
+  assert.equal(verified.isManualOverride, true);
+});
+
+test('maskSensitiveText and unmaskText mask phones, emails, and user names', () => {
+  const input =
+    'Hi, I am Maya at Alder & Stone. Email maya@alderstone.com or call +1 503-555-0194.';
+  const names = parseHiddenNames('Maya, Alder & Stone');
+  const { masked, tokens, counts } = maskSensitiveText(input, names);
+
+  assert.equal(counts.emails, 1);
+  assert.equal(counts.phones, 1);
+  assert.equal(counts.names, 2);
+  assert.equal(unmaskText(masked, tokens), input);
+});
+
+test('separateChatLines excludes freelancer lines and keeps client lines', () => {
+  const chat = [
+    'Client: We need a 5-page marketing site.',
+    'Freelancer: Got it, what is your timeline?',
+    'Client: Launch by November 1.',
+  ].join('\n');
+
+  const payload = preparePayloadForApi(chat, '');
+  assert.equal(payload.hasChatLabels, true);
+  assert.equal(payload.freelancerLines.length, 1);
+  assert.ok(!payload.maskedText.includes('Got it, what is your timeline?'));
+});
+
+test('hasTextChanged detects post-analysis edits', () => {
+  const sample = createSampleDraft();
+  assert.equal(hasTextChanged(sample.rawText, sample.lastAnalyzedText), false);
+  assert.equal(hasTextChanged(`${sample.rawText} Extra edit`, sample.lastAnalyzedText), true);
+  assert.equal(getProgressCounts(sample.points).total, 8);
+  assert.match(formatBriefMarkdown(sample), /# Project Brief/);
+});
+
+test('splitBriefBuckets and formatBriefMarkdown separate Safe to start, Waiting, Blocked, and Rejected', () => {
+  const sample = createSampleDraft();
+  sample.points[0].decision = 'blocked';
+  sample.points[1].decision = 'rejected';
+
+  const buckets = splitBriefBuckets(sample.points);
+  assert.equal(buckets.blocked.length, 1);
+  assert.equal(buckets.rejected.length, 1);
+  assert.ok(buckets.safeToStart.every((p) => p.status === 'confirmed'));
+  assert.ok(buckets.waitingOnAnswer.every((p) => p.status !== 'confirmed'));
+
+  const md = formatBriefMarkdown(sample);
+  assert.match(md, /## Safe to start/);
+  assert.match(md, /## Waiting on an answer/);
+  assert.match(md, /## Blocked/);
+  assert.match(md, /## Rejected/);
+});
+
+test('buildQuestionsFromPoints drafts up to 7 plain-language questions ordered scope -> deadline_budget -> design', () => {
+  const clientText = 'We want a modern website.';
+  const points = buildLocalFallbackBrief(clientText);
+  const questions = buildQuestionsFromPoints(points);
+
+  assert.ok(questions.length <= MAX_QUESTIONS);
+  assert.ok(questions.every((q) => q.state === 'not_asked'));
+
+  const orderMap = { scope: 0, deadline_budget: 1, design: 2 } as const;
+  for (let i = 1; i < questions.length; i++) {
+    assert.ok(orderMap[questions[i - 1].group] <= orderMap[questions[i].group]);
+  }
+});
+
+test('processQuestionReply masks PII, keeps vague replies Unclear, confirms concrete replies, and adds new requests', () => {
+  const sample = createSampleDraft();
+  const budgetQ = sample.questions.find((q) => q.pointId === 'pt-budget')!;
+
+  // Vague reply stays Unclear
+  const vagueRes = processQuestionReply(sample, budgetQ.id, 'Just keep it simple and ASAP.');
+  const vagueBudget = vagueRes.updatedDraft.points.find((p) => p.id === 'pt-budget')!;
+  assert.equal(vagueBudget.status, 'unclear');
+  assert.equal(
+    vagueRes.updatedDraft.questions.find((q) => q.id === budgetQ.id)?.state,
+    'answered'
+  );
+
+  // Concrete reply with PII + new request masks PII, confirms budget, and adds new item
+  const concreteRes = processQuestionReply(
+    sample,
+    budgetQ.id,
+    'Budget is $8,500. Email Maya at maya@alderstone.example. Also add a newsletter signup.'
+  );
+  assert.ok(concreteRes.maskedReply.includes('[NAME_1]'));
+  assert.ok(concreteRes.maskedReply.includes('[EMAIL_1]'));
+  assert.equal(concreteRes.addedCount, 1);
+
+  const confirmedBudget = concreteRes.updatedDraft.points.find((p) => p.id === 'pt-budget')!;
+  assert.equal(confirmedBudget.status, 'confirmed');
+  assert.equal(concreteRes.updatedDraft.points.length, sample.points.length + 1);
+});
+
+test('diffDrafts detects added, edited, removed, contradicted, and critical deadline/budget/features changes', () => {
+  const older = createSampleDraft();
+  const newer = createSampleDraft();
+
+  // Add budget (was missing -> now confirmed)
+  const budgetIdx = newer.points.findIndex((p) => p.category === 'budget');
+  newer.points[budgetIdx] = {
+    ...newer.points[budgetIdx],
+    value: '$12,000',
+    quote: '$12,000',
+    status: 'confirmed',
+    isManualOverride: true,
+  };
+
+  // Edit deadline (confirmed -> confirmed with different value => contradicted + critical)
+  const deadlineIdx = newer.points.findIndex((p) => p.category === 'deadline');
+  newer.points[deadlineIdx] = {
+    ...newer.points[deadlineIdx],
+    value: 'November 20',
+    quote: 'November 20',
+    status: 'confirmed',
+    isManualOverride: true,
+  };
+
+  // Edit features
+  const featuresIdx = newer.points.findIndex((p) => p.category === 'features');
+  newer.points[featuresIdx] = {
+    ...newer.points[featuresIdx],
+    value: 'Booking form only',
+    status: 'confirmed',
+    isManualOverride: true,
+  };
+
+  // Remove pages (confirmed -> missing)
+  const pagesIdx = newer.points.findIndex((p) => p.category === 'pages');
+  newer.points[pagesIdx] = {
+    ...newer.points[pagesIdx],
+    value: UNKNOWN_VALUE,
+    quote: '',
+    status: 'missing',
+  };
+
+  const diff = diffDrafts(older, newer);
+  assert.equal(diff.added.length, 1);
+  assert.equal(diff.added[0].category, 'budget');
+  assert.equal(diff.contradicted.length, 1);
+  assert.equal(diff.contradicted[0].category, 'deadline');
+  assert.equal(diff.edited.length, 1);
+  assert.equal(diff.edited[0].category, 'features');
+  assert.equal(diff.removed.length, 1);
+  assert.equal(diff.removed[0].category, 'pages');
+
+  assert.ok(diff.criticalChanges.includes('budget'));
+  assert.ok(diff.criticalChanges.includes('deadline'));
+  assert.ok(diff.criticalChanges.includes('features'));
+});
+
+test('createVersion creates immutable snapshots and handles storage errors gracefully', () => {
+  const store = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+  } as unknown as Storage;
+
+  const draft1 = createSampleDraft();
+  const v1 = createVersion(draft1, 'V1', mockStorage);
+  assert.equal(v1.ok, true);
+
+  // Mutate draft1 after saving v1
+  draft1.rawText = 'Completely different message';
+  draft1.points[0].value = 'Changed later';
+  const storedList = JSON.parse(store.get('briefready:versions:v1')!);
+  assert.notEqual(storedList[0].draft.rawText, 'Completely different message');
+
+  // Failing storage returns ok: false with error message
+  const failingStorage = {
+    getItem: () => null,
+    setItem: () => {
+      throw new Error('QuotaExceededError');
+    },
+    removeItem: () => {
+      throw new Error('SecurityError');
+    },
+  } as unknown as Storage;
+
+  const failedSave = createVersion(draft1, 'V2', failingStorage);
+  assert.equal(failedSave.ok, false);
+  assert.match(failedSave.error || '', /QuotaExceededError/);
+
+  const failedClear = clearProjectStorage(failingStorage);
+  assert.equal(failedClear.ok, false);
+  assert.match(failedClear.error || '', /SecurityError/);
+});
