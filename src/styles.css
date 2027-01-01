@@ -592,15 +592,15 @@ select {
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.point-card--confirmed {
+.workspace-col--wide .point-card.point-card--confirmed {
   border: 2px solid #1F6B43;
 }
 
-.point-card--unclear {
+.workspace-col--wide .point-card.point-card--unclear {
   border: 2px solid #B7791F;
 }
 
-.point-card--missing {
+.workspace-col--wide .point-card.point-card--missing {
   border: 2px solid #A12B2B;
 }
 
