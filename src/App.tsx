@@ -143,6 +143,8 @@ export default function App() {
   );
   const [topTab, setTopTab] = useState<TopTabId>('workspace');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [briefFilter, setBriefFilter] = useState<StatusFilter>('all');
+  const [isEditingSource, setIsEditingSource] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [replyNotice, setReplyNotice] = useState<string | null>(null);
@@ -161,6 +163,7 @@ export default function App() {
 
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const briefPointRefs = useRef<Record<string, HTMLElement | null>>({});
+  const quoteRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const colRefs = useRef<[HTMLElement | null, HTMLElement | null, HTMLElement | null]>([
     null,
     null,
@@ -277,6 +280,16 @@ export default function App() {
     briefPointRefs.current[pointId]?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
+  function focusQuoteFromCard(pointId: string) {
+    setActivePointId(pointId);
+    if (isEditingSource) {
+      setIsEditingSource(false);
+    }
+    window.setTimeout(() => {
+      quoteRefs.current[pointId]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 0);
+  }
+
   async function handleAnalyzeBrief() {
     setErrorMessage(null);
     if (!prepared.maskedText.trim()) {
@@ -329,6 +342,8 @@ export default function App() {
         questions: buildQuestionsFromPoints(verified),
       };
       setDraft(nextDraft);
+      setIsEditingSource(false);
+      setBriefFilter('all');
       const verRes = createVersion(nextDraft, `Client update ${versions.length + 1}`);
       if (verRes.data) {
         setVersions((prev) => [verRes.data!, ...prev]);
@@ -346,6 +361,8 @@ export default function App() {
         questions: buildQuestionsFromPoints(fallbackPoints),
       };
       setDraft(nextDraft);
+      setIsEditingSource(false);
+      setBriefFilter('all');
       const verRes = createVersion(nextDraft, `Client update ${versions.length + 1} (local)`);
       if (verRes.data) {
         setVersions((prev) => [verRes.data!, ...prev]);
@@ -364,6 +381,8 @@ export default function App() {
     setReplyNotice(null);
     setEditingPointId(null);
     setActivePointId(null);
+    setIsEditingSource(false);
+    setBriefFilter('all');
     setDraft(createSampleDraft());
   }
 
@@ -372,6 +391,8 @@ export default function App() {
     setReplyNotice(null);
     setEditingPointId(null);
     setActivePointId(null);
+    setIsEditingSource(true);
+    setBriefFilter('all');
     setDraft({
       rawText: '',
       lastAnalyzedText: '',
@@ -581,6 +602,9 @@ export default function App() {
       nodes.push(
         <button
           key={`${span.pointId}-${idx}`}
+          ref={(el) => {
+            if (el) quoteRefs.current[span.pointId] = el;
+          }}
           type="button"
           className={`highlight-mark ${toneClass} ${isActive ? 'highlight-mark--active' : ''}`}
           aria-label={`Highlight for ${span.label}`}
@@ -662,13 +686,6 @@ export default function App() {
           </div>
 
           <div className="topbar-meta">
-            {hasResult && (
-              <div className="progress-strip" aria-label="Verification progress">
-                <StatusBadge status="confirmed" count={counts.confirmed} />
-                <StatusBadge status="unclear" count={counts.unclear} />
-                <StatusBadge status="missing" count={counts.missing} />
-              </div>
-            )}
             <span className="privacy-badge">
               <LockIcon />
               <span>Saved locally in browser · Never logged on server</span>
@@ -744,16 +761,50 @@ export default function App() {
                 </div>
               )}
 
-              <label htmlFor="client-message" className="field-label">
-                Pasted request or chat transcript
-              </label>
-              <textarea
-                id="client-message"
-                className="textarea textarea--message"
-                value={draft.rawText}
-                onChange={(e) => setDraft((prev) => ({ ...prev, rawText: e.target.value }))}
-                placeholder="Paste the client's email or chat transcript (e.g. Client: ... / Freelancer: ...)..."
-              />
+              <div className="field-header-row">
+                <label htmlFor="client-message" className="field-label" style={{ marginBottom: 0 }}>
+                  {hasResult && !isEditingSource
+                    ? 'Original message (quotes highlighted)'
+                    : 'Pasted request or chat transcript'}
+                </label>
+                {hasResult &&
+                  (!isEditingSource ? (
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      onClick={() => setIsEditingSource(true)}
+                    >
+                      Edit
+                    </button>
+                  ) : (
+                    !showChangedWarning && (
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--sm"
+                        onClick={() => setIsEditingSource(false)}
+                      >
+                        Done
+                      </button>
+                    )
+                  ))}
+              </div>
+
+              {hasResult && !isEditingSource && !showChangedWarning ? (
+                <div
+                  className="readonly-message-box"
+                  aria-label="Original client message with verified quote highlights"
+                >
+                  {renderHighlightedSource()}
+                </div>
+              ) : (
+                <textarea
+                  id="client-message"
+                  className="textarea textarea--message"
+                  value={draft.rawText}
+                  onChange={(e) => setDraft((prev) => ({ ...prev, rawText: e.target.value }))}
+                  placeholder="Paste the client's email or chat transcript (e.g. Client: ... / Freelancer: ...)..."
+                />
+              )}
 
               <div className="mask-box">
                 <label htmlFor="hide-names" className="field-label">
@@ -773,17 +824,6 @@ export default function App() {
                   Separated {prepared.freelancerLines.length} freelancer{' '}
                   {prepared.freelancerLines.length === 1 ? 'line' : 'lines'} from client text. Only
                   client lines are sent and verified.
-                </div>
-              )}
-
-              {!showChangedWarning && draft.points.some((p) => p.spans.length > 0) && (
-                <div className="source-highlight-box">
-                  <div className="preview-header">
-                    <span className="preview-label">
-                      Verified quote highlights (hover, tap, or tab)
-                    </span>
-                  </div>
-                  <div className="source-highlight-body">{renderHighlightedSource()}</div>
                 </div>
               )}
 
@@ -937,103 +977,179 @@ export default function App() {
               </div>
             ) : (
               <>
-                <div className="brief-bucket">
-                  <h3 className="brief-bucket-title">
-                    Safe to start ({buckets.safeToStart.length})
-                  </h3>
-                  {buckets.safeToStart.length === 0 ? (
-                    <p className="point-value point-value--missing">{UNKNOWN_VALUE}</p>
-                  ) : (
-                    <div className="point-list">
-                      {buckets.safeToStart.map((point) => {
-                        const isActive = activePointId === point.id;
-                        return (
-                          <article
-                            key={point.id}
-                            ref={(el) => {
-                              briefPointRefs.current[point.id] = el;
-                            }}
-                            tabIndex={0}
-                            className={`point-card ${isActive ? 'point-card--active' : ''}`}
-                            onMouseEnter={() => setActivePointId(point.id)}
-                            onMouseLeave={() => setActivePointId(null)}
-                            onFocus={() => setActivePointId(point.id)}
-                            onBlur={() => setActivePointId(null)}
-                            onClick={() => setActivePointId(point.id)}
-                          >
-                            <div className="point-card-top">
-                              <span className="point-label">{point.label}</span>
-                              <div className="btn-group">
-                                {point.isManualOverride && (
-                                  <span className="manual-pill">Manual</span>
-                                )}
-                                <StatusBadge status={point.status} />
-                              </div>
-                            </div>
-                            <p className="point-value">{point.value}</p>
-                            {point.quote && (
-                              <blockquote className="quote-box">
-                                &ldquo;{point.quote}&rdquo;
-                              </blockquote>
-                            )}
-                          </article>
-                        );
-                      })}
-                    </div>
-                  )}
+                <div
+                  className="segmented-status-bar"
+                  role="group"
+                  aria-label="Requirement status"
+                >
+                  <span className="segmented-status-label">Requirement status</span>
+                  {(
+                    [
+                      ['confirmed', 'Confirmed', counts.confirmed],
+                      ['unclear', 'Unclear', counts.unclear],
+                      ['missing', 'Missing', counts.missing],
+                    ] as const
+                  ).map(([statusKey, label, count]) => (
+                    <button
+                      key={statusKey}
+                      type="button"
+                      className={`segment-btn segment-btn--${statusKey}`}
+                      aria-pressed={briefFilter === statusKey}
+                      disabled={count === 0}
+                      onClick={() =>
+                        setBriefFilter((prev) => (prev === statusKey ? 'all' : statusKey))
+                      }
+                    >
+                      <StatusIcon status={statusKey} />
+                      <span>
+                        {label} ({count})
+                      </span>
+                    </button>
+                  ))}
                 </div>
 
-                <div className="brief-bucket">
-                  <h3 className="brief-bucket-title">
-                    Waiting on an answer ({buckets.waitingOnAnswer.length})
-                  </h3>
-                  {buckets.waitingOnAnswer.length === 0 ? (
-                    <p className="helper-note">Nothing waiting on an answer.</p>
-                  ) : (
-                    <div className="point-list">
-                      {buckets.waitingOnAnswer.map((point) => {
-                        const isActive = activePointId === point.id;
-                        return (
-                          <article
-                            key={point.id}
-                            ref={(el) => {
-                              briefPointRefs.current[point.id] = el;
-                            }}
-                            tabIndex={0}
-                            className={`point-card ${isActive ? 'point-card--active' : ''}`}
-                            onMouseEnter={() => setActivePointId(point.id)}
-                            onMouseLeave={() => setActivePointId(null)}
-                            onFocus={() => setActivePointId(point.id)}
-                            onBlur={() => setActivePointId(null)}
-                            onClick={() => setActivePointId(point.id)}
-                          >
-                            <div className="point-card-top">
-                              <span className="point-label">{point.label}</span>
-                              <div className="btn-group">
-                                {point.isManualOverride && (
-                                  <span className="manual-pill">Manual</span>
-                                )}
-                                <StatusBadge status={point.status} />
-                              </div>
-                            </div>
+                {(() => {
+                  const filteredSafe =
+                    briefFilter === 'all' || briefFilter === 'confirmed'
+                      ? buckets.safeToStart
+                      : [];
+                  const filteredWaiting =
+                    briefFilter === 'all'
+                      ? buckets.waitingOnAnswer
+                      : buckets.waitingOnAnswer.filter((p) => p.status === briefFilter);
+
+                  return (
+                    <>
+                      {(briefFilter === 'all' || briefFilter === 'confirmed') && (
+                        <div className="brief-bucket">
+                          <h3 className="brief-bucket-title">
+                            Safe to start ({filteredSafe.length})
+                          </h3>
+                          {filteredSafe.length === 0 ? (
                             <p className="point-value point-value--missing">{UNKNOWN_VALUE}</p>
-                            {point.quote && (
-                              <blockquote className="quote-box">
-                                &ldquo;{point.quote}&rdquo;
-                              </blockquote>
-                            )}
-                            {point.secondaryQuote && (
-                              <blockquote className="quote-box">
-                                &ldquo;{point.secondaryQuote}&rdquo;
-                              </blockquote>
-                            )}
-                            {point.reason && <p className="reason-note">{point.reason}</p>}
-                          </article>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
+                          ) : (
+                            <div className="point-list">
+                              {filteredSafe.map((point) => {
+                                const isActive = activePointId === point.id;
+                                const hasQuote = Boolean(point.quote || point.secondaryQuote);
+                                return (
+                                  <article
+                                    key={point.id}
+                                    ref={(el) => {
+                                      briefPointRefs.current[point.id] = el;
+                                    }}
+                                    tabIndex={0}
+                                    className={`point-card ${isActive ? 'point-card--active' : ''}`}
+                                    onMouseEnter={() => setActivePointId(point.id)}
+                                    onMouseLeave={() => setActivePointId(null)}
+                                    onFocus={() => setActivePointId(point.id)}
+                                    onBlur={() => setActivePointId(null)}
+                                    onClick={() => focusQuoteFromCard(point.id)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        focusQuoteFromCard(point.id);
+                                      }
+                                    }}
+                                  >
+                                    <div className="point-card-top">
+                                      <span className="point-label">{point.label}</span>
+                                      <div className="btn-group">
+                                        {point.isManualOverride && (
+                                          <span className="manual-pill">Manual</span>
+                                        )}
+                                        <StatusBadge status={point.status} />
+                                      </div>
+                                    </div>
+                                    <p className="point-value">{point.value}</p>
+                                    {hasQuote ? (
+                                      <blockquote className="quote-box">
+                                        &ldquo;{point.quote}&rdquo;
+                                      </blockquote>
+                                    ) : (
+                                      <p className="no-quote-note">No quote in message</p>
+                                    )}
+                                  </article>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {briefFilter !== 'confirmed' && (
+                        <div className="brief-bucket">
+                          <h3 className="brief-bucket-title">
+                            Waiting on an answer ({filteredWaiting.length})
+                          </h3>
+                          {filteredWaiting.length === 0 ? (
+                            <p className="helper-note">Nothing waiting on an answer.</p>
+                          ) : (
+                            <div className="point-list">
+                              {filteredWaiting.map((point) => {
+                                const isActive = activePointId === point.id;
+                                const hasQuote = Boolean(point.quote || point.secondaryQuote);
+                                return (
+                                  <article
+                                    key={point.id}
+                                    ref={(el) => {
+                                      briefPointRefs.current[point.id] = el;
+                                    }}
+                                    tabIndex={0}
+                                    className={`point-card ${isActive ? 'point-card--active' : ''}`}
+                                    onMouseEnter={() => setActivePointId(point.id)}
+                                    onMouseLeave={() => setActivePointId(null)}
+                                    onFocus={() => setActivePointId(point.id)}
+                                    onBlur={() => setActivePointId(null)}
+                                    onClick={() => focusQuoteFromCard(point.id)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        focusQuoteFromCard(point.id);
+                                      }
+                                    }}
+                                  >
+                                    <div className="point-card-top">
+                                      <span className="point-label">{point.label}</span>
+                                      <div className="btn-group">
+                                        {point.isManualOverride && (
+                                          <span className="manual-pill">Manual</span>
+                                        )}
+                                        <StatusBadge status={point.status} />
+                                      </div>
+                                    </div>
+                                    <p className="point-value point-value--missing">
+                                      {UNKNOWN_VALUE}
+                                    </p>
+                                    {hasQuote ? (
+                                      <>
+                                        {point.quote && (
+                                          <blockquote className="quote-box">
+                                            &ldquo;{point.quote}&rdquo;
+                                          </blockquote>
+                                        )}
+                                        {point.secondaryQuote && (
+                                          <blockquote className="quote-box">
+                                            &ldquo;{point.secondaryQuote}&rdquo;
+                                          </blockquote>
+                                        )}
+                                      </>
+                                    ) : (
+                                      <p className="no-quote-note">No quote in message</p>
+                                    )}
+                                    {point.reason && (
+                                      <p className="reason-note">{point.reason}</p>
+                                    )}
+                                  </article>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
 
                 <div className="mask-box">
                   <div className="preview-header">

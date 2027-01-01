@@ -172,53 +172,51 @@ Mainly we want prospective residential clients to see our recent renovations and
 
 Someone on our team mentioned maybe having a client portal or blog later, not sure if that's needed right away. We have a logo and some project photos, though half the copy still needs writing. Reach me at maya@alderstone.example or 503-555-0194. Let us know what you think!`;
 
-const CLIENT_PREFIX_RE = /^(?:client|customer|prospect|lead|buyer)\s*:\s*(.*)$/i;
-const FREELANCER_PREFIX_RE = /^(?:freelancer|me|you|agency|designer|developer|studio)\s*:\s*(.*)$/i;
+const SPEAKER_LABEL_RE =
+  /\b(client|customer|prospect|lead|buyer|freelancer|dev|developer|designer|agency|studio|me|you)\s*:\s*/gi;
+const CLIENT_SPEAKERS = new Set(['client', 'customer', 'prospect', 'lead', 'buyer']);
 
 /**
- * Separates client lines from freelancer lines in pasted chat transcripts.
+ * Separates client lines from freelancer/dev lines in pasted chat transcripts,
+ * including when speaker labels appear mid-line.
  */
 export function separateChatLines(rawText: string): ChatSeparationResult {
-  const lines = rawText.split(/\r?\n/);
-  const clientLines: string[] = [];
+  const matches = Array.from(rawText.matchAll(SPEAKER_LABEL_RE));
+  if (matches.length === 0) {
+    return {
+      clientText: rawText,
+      freelancerLines: [],
+      hasChatLabels: false,
+    };
+  }
+
+  const clientSegments: string[] = [];
   const freelancerLines: string[] = [];
-  let currentSpeaker: 'client' | 'freelancer' = 'client';
-  let hasChatLabels = false;
 
-  for (const line of lines) {
-    const clientMatch = line.match(CLIENT_PREFIX_RE);
-    if (clientMatch) {
-      hasChatLabels = true;
-      currentSpeaker = 'client';
-      if (clientMatch[1].trim()) {
-        clientLines.push(clientMatch[1]);
-      }
-      continue;
-    }
+  const leading = rawText.slice(0, matches[0].index ?? 0).trim();
+  if (leading) {
+    clientSegments.push(leading);
+  }
 
-    const freelancerMatch = line.match(FREELANCER_PREFIX_RE);
-    if (freelancerMatch) {
-      hasChatLabels = true;
-      currentSpeaker = 'freelancer';
-      if (freelancerMatch[1].trim()) {
-        freelancerLines.push(freelancerMatch[1]);
-      }
-      continue;
-    }
+  for (let i = 0; i < matches.length; i++) {
+    const m = matches[i];
+    const speaker = m[1].toLowerCase();
+    const contentStart = (m.index ?? 0) + m[0].length;
+    const contentEnd = i + 1 < matches.length ? (matches[i + 1].index ?? rawText.length) : rawText.length;
+    const segment = rawText.slice(contentStart, contentEnd).trim();
+    if (!segment) continue;
 
-    if (currentSpeaker === 'freelancer') {
-      if (line.trim()) {
-        freelancerLines.push(line);
-      }
+    if (CLIENT_SPEAKERS.has(speaker)) {
+      clientSegments.push(segment);
     } else {
-      clientLines.push(line);
+      freelancerLines.push(segment);
     }
   }
 
   return {
-    clientText: hasChatLabels ? clientLines.join('\n').trim() : rawText,
+    clientText: clientSegments.join('\n'),
     freelancerLines,
-    hasChatLabels,
+    hasChatLabels: true,
   };
 }
 
@@ -276,15 +274,20 @@ export function maskSensitiveText(
     }
   }
 
-  const phoneRe = /(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)\d{3}[\s.-]?\d{4}/g;
-  for (const match of text.matchAll(phoneRe)) {
-    const start = match.index ?? 0;
-    const end = start + match[0].length;
-    if (!overlaps(start, end)) {
-      phoneCount += 1;
-      const token = `[PHONE_${phoneCount}]`;
-      tokens[token] = match[0];
-      replacements.push({ start, end, original: match[0], token });
+  const fullPhoneRe =
+    /(?<![\d$€£.,-])(?:\+\d{1,3}[\s.-]?)?(?:\(\d{3}\)[\s.-]?|\d{3}[\s.-])\d{3}[\s.-]\d{4}(?![\d,-]|\.\d)/g;
+  const shortPhoneRe = /(?<![\d$€£.,-])\d{3}[\s.-]\d{4}(?![\d,-]|\.\d)/g;
+
+  for (const re of [fullPhoneRe, shortPhoneRe]) {
+    for (const match of text.matchAll(re)) {
+      const start = match.index ?? 0;
+      const end = start + match[0].length;
+      if (!overlaps(start, end)) {
+        phoneCount += 1;
+        const token = `[PHONE_${phoneCount}]`;
+        tokens[token] = match[0];
+        replacements.push({ start, end, original: match[0], token });
+      }
     }
   }
 
@@ -479,6 +482,17 @@ export function validateExtractedJson(data: unknown): ExtractedPoint[] | null {
   return validPoints;
 }
 
+const PARTIAL_OR_PENDING_RE =
+  /\b(?:mostly\s+(?:ready|done|finished|complete|written)|still\s+(?:designing|writing|working|deciding|figuring|waiting|building|unfinished|pending|in\s+progress|needs)|(?:half|partly|partially)\s+(?:ready|done|finished|complete|written)|work\s+in\s+progress|in\s+progress|not\s+ready\s+yet|not\s+yet\s+ready|pending|tbd|to\s+be\s+decided|needs\s+writing|not\s+finalized|not\s+confirmed)\b/i;
+
+/**
+ * Detects partial or pending status phrases (e.g. "mostly ready", "still designing").
+ */
+export function findPartialOrPendingPhrase(text: string): string | null {
+  const match = text.match(PARTIAL_OR_PENDING_RE);
+  return match ? match[0] : null;
+}
+
 /**
  * Detects vague words (modern, simple, ASAP, quickly) in a text snippet.
  */
@@ -636,6 +650,17 @@ export function verifyBriefPoint(
       spans: [span],
       status: 'unclear',
       reason: `Contains vague wording (${vagueInQuote.join(', ')}) that needs concrete criteria.`,
+    };
+  }
+
+  const partialMatch = findPartialOrPendingPhrase(`${span.quote} ${point.value}`);
+  if (partialMatch) {
+    return {
+      ...point,
+      decision,
+      spans: [span],
+      status: 'unclear',
+      reason: `Indicates partial or pending work ("${partialMatch}") that needs confirmation.`,
     };
   }
 
@@ -990,7 +1015,8 @@ export function processQuestionReply(
 
   const targetQuestion = draft.questions.find((q) => q.id === questionId);
   const vagueInReply = findVagueWords(trimmedReply);
-  const isVague = vagueInReply.length > 0;
+  const partialInReply = findPartialOrPendingPhrase(trimmedReply);
+  const isUnclear = vagueInReply.length > 0 || partialInReply !== null;
 
   let updatedPoints = draft.points.map((point) => {
     if (!targetQuestion || point.id !== targetQuestion.pointId) {
@@ -1001,10 +1027,13 @@ export function processQuestionReply(
       value: trimmedReply,
       quote: trimmedReply,
       spans: [{ start: 0, end: trimmedReply.length, quote: trimmedReply }],
-      status: (isVague ? 'unclear' : 'confirmed') as PointStatus,
-      reason: isVague
-        ? `Reply contains vague wording (${vagueInReply.join(', ')}) and stays Unclear.`
-        : 'Confirmed from client reply.',
+      status: (isUnclear ? 'unclear' : 'confirmed') as PointStatus,
+      reason:
+        vagueInReply.length > 0
+          ? `Reply contains vague wording (${vagueInReply.join(', ')}) and stays Unclear.`
+          : partialInReply
+            ? `Reply indicates partial or pending work ("${partialInReply}") and stays Unclear.`
+            : 'Confirmed from client reply.',
     };
   });
 
@@ -1015,6 +1044,7 @@ export function processQuestionReply(
   for (const match of trimmedReply.matchAll(newRequestPattern)) {
     const newPhrase = match[0].trim();
     const newVague = findVagueWords(newPhrase);
+    const newPartial = findPartialOrPendingPhrase(newPhrase);
     addedCount += 1;
     updatedPoints = [
       ...updatedPoints,
@@ -1026,11 +1056,13 @@ export function processQuestionReply(
         quote: newPhrase,
         spans: [],
         decision: 'active',
-        status: newVague.length > 0 ? 'unclear' : 'confirmed',
+        status: newVague.length > 0 || newPartial ? 'unclear' : 'confirmed',
         reason:
           newVague.length > 0
             ? `New request from reply contains vague wording (${newVague.join(', ')}).`
-            : 'New request added from client reply.',
+            : newPartial
+              ? `New request from reply indicates partial or pending work ("${newPartial}").`
+              : 'New request added from client reply.',
       },
     ];
   }

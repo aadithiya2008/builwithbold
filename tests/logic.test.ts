@@ -457,3 +457,67 @@ test('fetchLlmWith503Retry retries once after 2000ms on 503 and returns 503 if s
   assert.deepEqual(delays, []);
   assert.equal(err500.status, 500);
 });
+
+test('masks short phone numbers like 555-0194 without masking prices, dates, or char counts', () => {
+  const input =
+    'Call 555-0194. Budget is $5,000 (max 12000 chars) by 2026-12-31 or 12-31-2026.';
+  const { masked, counts, tokens } = maskSensitiveText(input, []);
+
+  assert.equal(counts.phones, 1);
+  assert.ok(masked.includes('[PHONE_1]'));
+  assert.ok(!masked.includes('555-0194'));
+  assert.ok(masked.includes('$5,000'));
+  assert.ok(masked.includes('12000'));
+  assert.ok(masked.includes('2026-12-31'));
+  assert.ok(masked.includes('12-31-2026'));
+  assert.equal(unmaskText(masked, tokens), input);
+});
+
+test('separates mid-line Client: and Dev: labels so freelancer text is never sent or quoted', () => {
+  const chat =
+    'Client: We need a 4-page site. Dev: Should we add a portal and $10,000 budget? Client: Launch by Nov 10.';
+  const payload = preparePayloadForApi(chat, '');
+
+  assert.equal(payload.hasChatLabels, true);
+  assert.equal(payload.freelancerLines.length, 1);
+  assert.ok(payload.maskedText.includes('We need a 4-page site.'));
+  assert.ok(payload.maskedText.includes('Launch by Nov 10.'));
+  assert.ok(!payload.maskedText.includes('Should we add a portal'));
+
+  const verifiedFromDev = verifyBriefPoint(payload.clientText, {
+    id: 'pt-budget',
+    category: 'budget',
+    label: 'Budget',
+    value: '$10,000 budget',
+    quote: '$10,000 budget',
+    spans: [],
+    status: 'confirmed',
+  });
+  assert.equal(verifiedFromDev.status, 'unclear');
+  assert.equal(verifiedFromDev.quote, '');
+});
+
+test('flags partial or pending phrases like mostly ready and still designing as Unclear', () => {
+  const clientText = 'Our copy is mostly ready and we are still designing the brand.';
+  const copyPoint = verifyBriefPoint(clientText, {
+    id: 'pt-content',
+    category: 'content',
+    label: 'Content',
+    value: 'Copy is mostly ready',
+    quote: 'copy is mostly ready',
+    spans: [],
+    status: 'confirmed',
+  });
+  assert.equal(copyPoint.status, 'unclear');
+
+  const designPoint = verifyBriefPoint(clientText, {
+    id: 'pt-dod',
+    category: 'definition of done',
+    label: 'Definition of done',
+    value: 'Brand assets',
+    quote: 'still designing the brand',
+    spans: [],
+    status: 'confirmed',
+  });
+  assert.equal(designPoint.status, 'unclear');
+});

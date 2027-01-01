@@ -292,6 +292,95 @@ select {
   text-overflow: ellipsis;
 }
 
+.field-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.readonly-message-box {
+  width: 100%;
+  min-height: 200px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg);
+  padding: 12px 14px;
+  line-height: 1.65;
+  font-size: 0.92rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.segmented-status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  border-radius: var(--radius);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  margin-bottom: 16px;
+}
+
+.segmented-status-label {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+  padding: 0 6px;
+}
+
+.segment-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: var(--surface);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: box-shadow 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.segment-btn--confirmed {
+  color: var(--confirmed-ink);
+  background: var(--confirmed-bg);
+  border-color: var(--confirmed-border);
+}
+
+.segment-btn--unclear {
+  color: var(--unclear-ink);
+  background: var(--unclear-bg);
+  border-color: var(--unclear-border);
+}
+
+.segment-btn--missing {
+  color: var(--missing-ink);
+  background: var(--missing-bg);
+  border-color: var(--missing-border);
+}
+
+.segment-btn[aria-pressed='true'] {
+  box-shadow: 0 0 0 2px var(--accent);
+  border-color: var(--accent);
+}
+
+.segment-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.no-quote-note {
+  margin: 0 0 6px;
+  font-size: 0.8rem;
+  color: var(--ink-subtle);
+  font-style: italic;
+}
+
 .details-grid {
   flex: 1;
   width: 100%;
