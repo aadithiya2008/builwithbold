@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import extractHandler from '../api/extract.ts';
 import {
   buildLocalFallbackBrief,
   buildQuestionsFromPoints,
@@ -31,6 +30,7 @@ import {
   type BriefPoint,
   type ExtractedPoint,
 } from '../src/logic.ts';
+import { fetchLlmWith503Retry } from '../api/extract.ts';
 
 test('validateExtractedJson accepts valid strict schema and rejects bad JSON', () => {
   const valid = validateExtractedJson({
@@ -391,113 +391,69 @@ test('createVersion creates immutable snapshots and handles storage errors grace
   assert.match(failedClear.error || '', /SecurityError/);
 });
 
-function createMockResponse() {
-  let statusCode = 200;
-  let jsonBody: unknown = null;
-  const headers: Record<string, string> = {};
-  const res = {
-    status(code: number) {
-      statusCode = code;
-      return res;
-    },
-    setHeader(name: string, value: string) {
-      headers[name] = value;
-    },
-    json(data: unknown) {
-      jsonBody = data;
-    },
+test('fetchLlmWith503Retry retries once after 2000ms on 503 and returns 503 if still busy', async () => {
+  const controller = new AbortController();
+  const delays: number[] = [];
+  let calls = 0;
+
+  const mockSleep = async (ms: number) => {
+    delays.push(ms);
   };
-  return {
-    res,
-    getStatus: () => statusCode,
-    getBody: () => jsonBody,
-  };
-}
 
-test('api/extract retries once on 503 and succeeds if retry returns 200, or returns busy message on second 503, without retrying other errors', async () => {
-  const prevKey = process.env.LLM_API_KEY;
-  const prevModel = process.env.LLM_MODEL;
-  process.env.LLM_API_KEY = 'test-key';
-  process.env.LLM_MODEL = 'test-model';
-
-  try {
-    // 1. 503 then 200 -> retries once and succeeds
-    let calls = 0;
-    const mock1 = createMockResponse();
-    await extractHandler(
-      {
-        method: 'POST',
-        headers: { 'x-forwarded-for': '10.0.0.1' },
-        body: { maskedText: 'Need a 3-page site.' },
-      },
-      mock1.res,
-      {
-        retryDelayMs: 5,
-        fetchFn: (async () => {
-          calls += 1;
-          if (calls === 1) {
-            return new Response('Busy', { status: 503 });
-          }
-          return new Response(
-            JSON.stringify({
-              choices: [{ message: { content: JSON.stringify({ points: [] }) } }],
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }) as typeof fetch,
-      }
-    );
-    assert.equal(calls, 2);
-    assert.equal(mock1.getStatus(), 200);
-
-    // 2. 503 then 503 -> retries once and returns busy message
-    calls = 0;
-    const mock2 = createMockResponse();
-    await extractHandler(
-      {
-        method: 'POST',
-        headers: { 'x-forwarded-for': '10.0.0.2' },
-        body: { maskedText: 'Need a 3-page site.' },
-      },
-      mock2.res,
-      {
-        retryDelayMs: 5,
-        fetchFn: (async () => {
-          calls += 1;
-          return new Response('Busy', { status: 503 });
-        }) as typeof fetch,
-      }
-    );
-    assert.equal(calls, 2);
-    assert.equal(mock2.getStatus(), 503);
-    assert.deepEqual(mock2.getBody(), {
-      error: 'The AI service is busy. Try again shortly.',
+  // Case 1: 503 -> 200 succeeds on retry
+  const mockFetchRecover = (async () => {
+    calls += 1;
+    return new Response(calls === 1 ? 'busy' : '{"points":[]}', {
+      status: calls === 1 ? 503 : 200,
     });
+  }) as typeof fetch;
 
-    // 3. Other errors (e.g. 500) -> do NOT retry
-    calls = 0;
-    const mock3 = createMockResponse();
-    await extractHandler(
-      {
-        method: 'POST',
-        headers: { 'x-forwarded-for': '10.0.0.3' },
-        body: { maskedText: 'Need a 3-page site.' },
-      },
-      mock3.res,
-      {
-        retryDelayMs: 5,
-        fetchFn: (async () => {
-          calls += 1;
-          return new Response('Server error', { status: 500 });
-        }) as typeof fetch,
-      }
-    );
-    assert.equal(calls, 1);
-    assert.equal(mock3.getStatus(), 502);
-  } finally {
-    if (prevKey === undefined) delete process.env.LLM_API_KEY;
-    else process.env.LLM_API_KEY = prevKey;
-    if (prevModel === undefined) delete process.env.LLM_MODEL;
-    else process.env.LLM_MODEL = prevModel;
-  }
+  const recovered = await fetchLlmWith503Retry(
+    'https://example.test/v1/chat/completions',
+    { method: 'POST' },
+    controller.signal,
+    mockFetchRecover,
+    mockSleep
+  );
+  assert.equal(calls, 2);
+  assert.deepEqual(delays, [2000]);
+  assert.equal(recovered.status, 200);
+
+  // Case 2: 503 -> 503 retries only once
+  calls = 0;
+  delays.length = 0;
+  const mockFetchStillBusy = (async () => {
+    calls += 1;
+    return new Response('busy', { status: 503 });
+  }) as typeof fetch;
+
+  const stillBusy = await fetchLlmWith503Retry(
+    'https://example.test/v1/chat/completions',
+    { method: 'POST' },
+    controller.signal,
+    mockFetchStillBusy,
+    mockSleep
+  );
+  assert.equal(calls, 2);
+  assert.deepEqual(delays, [2000]);
+  assert.equal(stillBusy.status, 503);
+
+  // Case 3: 500 does not retry
+  calls = 0;
+  delays.length = 0;
+  const mockFetch500 = (async () => {
+    calls += 1;
+    return new Response('error', { status: 500 });
+  }) as typeof fetch;
+
+  const err500 = await fetchLlmWith503Retry(
+    'https://example.test/v1/chat/completions',
+    { method: 'POST' },
+    controller.signal,
+    mockFetch500,
+    mockSleep
+  );
+  assert.equal(calls, 1);
+  assert.deepEqual(delays, []);
+  assert.equal(err500.status, 500);
 });

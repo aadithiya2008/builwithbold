@@ -13,17 +13,12 @@ interface VercelResponse {
   json: (data: unknown) => void;
 }
 
-export interface HandlerDeps {
-  fetchFn?: typeof fetch;
-  retryDelayMs?: number;
-  timeoutMs?: number;
-}
-
 const MAX_INPUT_CHARS = 12000;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 10;
 const LLM_TIMEOUT_MS = 20_000;
 const RETRY_DELAY_MS = 2_000;
+const BUSY_ERROR_MESSAGE = 'The AI service is busy. Try again shortly.';
 
 const requestLog = new Map<string, number[]>();
 
@@ -49,23 +44,6 @@ function isRateLimited(ip: string, now: number): { limited: boolean; retryAfterS
   recent.push(now);
   requestLog.set(ip, recent);
   return { limited: false, retryAfterSec: 0 };
-}
-
-function waitWithSignal(ms: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) {
-    return Promise.reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
-  }
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
 }
 
 const BRIEF_SCHEMA = {
@@ -119,11 +97,52 @@ const SYSTEM_PROMPT = [
   'Set status to "unclear" when vague (e.g. modern, simple, ASAP, quickly) or contradictory, and include the verbatim substring.',
 ].join(' ');
 
-export default async function handler(
-  req: VercelRequest,
-  res: VercelResponse,
-  deps: HandlerDeps = {}
-): Promise<void> {
+function abortError(): Error {
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+function waitWithSignal(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(abortError());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError());
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export async function fetchLlmWith503Retry(
+  apiUrl: string,
+  init: RequestInit,
+  signal: AbortSignal,
+  fetchFn: typeof fetch = fetch,
+  sleepFn: (ms: number, signal: AbortSignal) => Promise<void> = waitWithSignal,
+  timeoutMs: number = LLM_TIMEOUT_MS
+): Promise<Response> {
+  const startedAt = Date.now();
+  const first = await fetchFn(apiUrl, { ...init, signal });
+
+  if (first.status !== 503) {
+    return first;
+  }
+
+  const remainingMs = timeoutMs - (Date.now() - startedAt);
+  if (remainingMs <= RETRY_DELAY_MS) {
+    return first;
+  }
+
+  await sleepFn(RETRY_DELAY_MS, signal);
+  return fetchFn(apiUrl, { ...init, signal });
+}
+
+export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     res.status(405).json({ error: 'Method not allowed' });
@@ -165,51 +184,40 @@ export default async function handler(
     return;
   }
 
-  const fetchFn = deps.fetchFn ?? fetch;
-  const retryDelayMs = deps.retryDelayMs ?? RETRY_DELAY_MS;
-  const timeoutMs = deps.timeoutMs ?? LLM_TIMEOUT_MS;
-  const deadline = Date.now() + timeoutMs;
-
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  const requestInit: RequestInit = {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    signal: controller.signal,
-    body: JSON.stringify({
-      model,
-      temperature: 0,
-      response_format: {
-        type: 'json_schema',
-        json_schema: BRIEF_SCHEMA,
-      },
-      messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        {
-          role: 'user',
-          content: `<client_message_data>\n${maskedText}\n</client_message_data>`,
-        },
-      ],
-    }),
-  };
+  const timer = setTimeout(() => controller.abort(), LLM_TIMEOUT_MS);
 
   try {
-    let response = await fetchFn(apiUrl, requestInit);
+    const response = await fetchLlmWith503Retry(
+      apiUrl,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0,
+          response_format: {
+            type: 'json_schema',
+            json_schema: BRIEF_SCHEMA,
+          },
+          messages: [
+            { role: 'system', content: SYSTEM_PROMPT },
+            {
+              role: 'user',
+              content: `<client_message_data>\n${maskedText}\n</client_message_data>`,
+            },
+          ],
+        }),
+      },
+      controller.signal
+    );
 
     if (response.status === 503) {
-      const remainingMs = deadline - Date.now();
-      if (remainingMs > retryDelayMs) {
-        await waitWithSignal(retryDelayMs, controller.signal);
-        response = await fetchFn(apiUrl, requestInit);
-      }
-      if (response.status === 503) {
-        res.status(503).json({ error: 'The AI service is busy. Try again shortly.' });
-        return;
-      }
+      res.status(503).json({ error: BUSY_ERROR_MESSAGE });
+      return;
     }
 
     if (!response.ok) {
