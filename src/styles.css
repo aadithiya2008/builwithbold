@@ -1,27 +1,27 @@
 :root {
-  --bg: #faf9f6;
-  --surface: #ffffff;
+  --bg: #F7F5F0;
+  --surface: #FFFFFF;
   --surface-muted: #f3f1eb;
-  --ink: #1a1d1b;
+  --ink: #17211F;
   --ink-muted: #555b56;
   --ink-subtle: #767d77;
-  --border: #e3e0d7;
+  --border: #DDD9D0;
   --border-strong: #cdc8bc;
-  --accent: #0f5e59;
+  --accent: #0F5F5A;
   --accent-hover: #0b4a46;
   --accent-soft: #eaf3f2;
   --accent-border: #b8dad7;
 
-  --confirmed-ink: #1b6b46;
-  --confirmed-bg: #eaf5ef;
+  --confirmed-ink: #1F6B43;
+  --confirmed-bg: #E8F4EC;
   --confirmed-border: #cbe5d6;
 
-  --unclear-ink: #925b0a;
-  --unclear-bg: #fdf6e7;
+  --unclear-ink: #8A5A00;
+  --unclear-bg: #FFF4D9;
   --unclear-border: #f0dec0;
 
-  --missing-ink: #a32929;
-  --missing-bg: #fceeee;
+  --missing-ink: #A12B2B;
+  --missing-bg: #FCEAEA;
   --missing-border: #f2cece;
 
   --font-serif: 'Newsreader', Georgia, 'Times New Roman', serif;
@@ -753,7 +753,9 @@ select {
 }
 
 .btn:disabled {
-  opacity: 0.55;
+  background: #E7E5E0;
+  border-color: #E7E5E0;
+  color: #6B6B66;
   cursor: not-allowed;
 }
 
