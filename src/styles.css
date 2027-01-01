@@ -1,16 +1,16 @@
 :root {
-  --bg: #F7F5F0;
+  --bg: #F6F7F9;
   --surface: #FFFFFF;
-  --surface-muted: #f3f1eb;
-  --ink: #17211F;
-  --ink-muted: #555b56;
-  --ink-subtle: #767d77;
-  --border: #DDD9D0;
-  --border-strong: #cdc8bc;
-  --accent: #0F5F5A;
-  --accent-hover: #0b4a46;
-  --accent-soft: #eaf3f2;
-  --accent-border: #b8dad7;
+  --surface-muted: #EEF1F6;
+  --ink: #172033;
+  --ink-muted: #4A5568;
+  --ink-subtle: #66686F;
+  --border: #D9DEE7;
+  --border-strong: #C2C9D6;
+  --accent: #24457A;
+  --accent-hover: #1B355F;
+  --accent-soft: #E9EEF7;
+  --accent-border: #C4D2EB;
 
   --confirmed-ink: #1F6B43;
   --confirmed-bg: #E8F4EC;
@@ -592,9 +592,20 @@ select {
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
+.point-card--confirmed {
+  border: 2px solid #1F6B43;
+}
+
+.point-card--unclear {
+  border: 2px solid #B7791F;
+}
+
+.point-card--missing {
+  border: 2px solid #A12B2B;
+}
+
 .point-card--active {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  box-shadow: 0 0 0 3px var(--accent-soft), 0 0 0 5px var(--accent);
 }
 
 .manual-pill {
@@ -753,9 +764,9 @@ select {
 }
 
 .btn:disabled {
-  background: #E7E5E0;
-  border-color: #E7E5E0;
-  color: #6B6B66;
+  background: #E5E7EB;
+  border-color: #E5E7EB;
+  color: #66686F;
   cursor: not-allowed;
 }
 

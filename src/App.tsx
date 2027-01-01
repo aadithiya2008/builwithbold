@@ -680,9 +680,7 @@ export default function App() {
             <div className="brand-title-row">
               <h1 className="brand-title">BriefReady</h1>
             </div>
-            <p className="brand-tagline">
-              The AI drafts, the code verifies, and you decide.
-            </p>
+            <p className="brand-tagline">Built By HACK WINNERS</p>
           </div>
 
           <div className="topbar-meta">
@@ -1049,7 +1047,7 @@ export default function App() {
                                       briefPointRefs.current[point.id] = el;
                                     }}
                                     tabIndex={0}
-                                    className={`point-card ${isActive ? 'point-card--active' : ''}`}
+                                    className={`point-card point-card--${point.status} ${isActive ? 'point-card--active' : ''}`}
                                     onMouseEnter={() => setActivePointId(point.id)}
                                     onMouseLeave={() => setActivePointId(null)}
                                     onFocus={() => setActivePointId(point.id)}
@@ -1106,7 +1104,7 @@ export default function App() {
                                       briefPointRefs.current[point.id] = el;
                                     }}
                                     tabIndex={0}
-                                    className={`point-card ${isActive ? 'point-card--active' : ''}`}
+                                    className={`point-card point-card--${point.status} ${isActive ? 'point-card--active' : ''}`}
                                     onMouseEnter={() => setActivePointId(point.id)}
                                     onMouseLeave={() => setActivePointId(null)}
                                     onFocus={() => setActivePointId(point.id)}
