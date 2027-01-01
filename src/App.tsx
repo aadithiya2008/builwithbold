@@ -433,7 +433,7 @@ export default function App() {
     setDraft((prev) => ({
       ...prev,
       customBriefText: undefined,
-      points: verifyBriefPoints(prepared.clientText, nextPoints),
+      points: verifyBriefPoints(prepared.clientText, nextPoints, prev.questions),
     }));
     setEditingPointId(null);
   }
@@ -519,7 +519,7 @@ export default function App() {
     const { clientText } = preparePayloadForApi(version.draft.rawText, version.draft.hideNames);
     setDraft({
       ...version.draft,
-      points: verifyBriefPoints(clientText, version.draft.points),
+      points: verifyBriefPoints(clientText, version.draft.points, version.draft.questions),
     });
     setTopTab('workspace');
   }
@@ -1052,11 +1052,21 @@ export default function App() {
                                     onMouseLeave={() => setActivePointId(null)}
                                     onFocus={() => setActivePointId(point.id)}
                                     onBlur={() => setActivePointId(null)}
-                                    onClick={() => focusQuoteFromCard(point.id)}
+                                    onClick={() => {
+                                      if (!point.fromReply) {
+                                        focusQuoteFromCard(point.id);
+                                      } else {
+                                        setActivePointId(point.id);
+                                      }
+                                    }}
                                     onKeyDown={(e) => {
                                       if (e.key === 'Enter') {
                                         e.preventDefault();
-                                        focusQuoteFromCard(point.id);
+                                        if (!point.fromReply) {
+                                          focusQuoteFromCard(point.id);
+                                        } else {
+                                          setActivePointId(point.id);
+                                        }
                                       }
                                     }}
                                   >
@@ -1072,6 +1082,11 @@ export default function App() {
                                     <p className="point-value">{point.value}</p>
                                     {hasQuote ? (
                                       <blockquote className="quote-box">
+                                        {point.fromReply && (
+                                          <span className="diff-col-label" style={{ display: 'block' }}>
+                                            From client reply
+                                          </span>
+                                        )}
                                         &ldquo;{point.quote}&rdquo;
                                       </blockquote>
                                     ) : (
@@ -1084,6 +1099,42 @@ export default function App() {
                           )}
                         </div>
                       )}
+
+                      {(briefFilter === 'all' || briefFilter === 'confirmed') &&
+                        buckets.later.length > 0 && (
+                          <div className="brief-bucket">
+                            <h3 className="brief-bucket-title">
+                              Later ({buckets.later.length})
+                            </h3>
+                            <div className="point-list">
+                              {buckets.later.map((point) => (
+                                <article
+                                  key={point.id}
+                                  className={`point-card point-card--${point.status}`}
+                                >
+                                  <div className="point-card-top">
+                                    <span className="point-label">{point.label}</span>
+                                    <div className="btn-group">
+                                      <span className="manual-pill">Later</span>
+                                      <StatusBadge status={point.status} />
+                                    </div>
+                                  </div>
+                                  <p className="point-value">{point.value}</p>
+                                  {point.quote && (
+                                    <blockquote className="quote-box">
+                                      {point.fromReply && (
+                                        <span className="diff-col-label" style={{ display: 'block' }}>
+                                          From client reply
+                                        </span>
+                                      )}
+                                      &ldquo;{point.quote}&rdquo;
+                                    </blockquote>
+                                  )}
+                                </article>
+                              ))}
+                            </div>
+                          </div>
+                        )}
 
                       {briefFilter !== 'confirmed' && (
                         <div className="brief-bucket">
@@ -1133,6 +1184,14 @@ export default function App() {
                                       <>
                                         {point.quote && (
                                           <blockquote className="quote-box">
+                                            {point.fromReply && (
+                                              <span
+                                                className="diff-col-label"
+                                                style={{ display: 'block' }}
+                                              >
+                                                From client reply
+                                              </span>
+                                            )}
                                             &ldquo;{point.quote}&rdquo;
                                           </blockquote>
                                         )}
@@ -1685,6 +1744,7 @@ export default function App() {
                               onChange={(e) => setEditDecision(e.target.value as PointDecision)}
                             >
                               <option value="active">Active</option>
+                              <option value="later">Later</option>
                               <option value="blocked">Blocked</option>
                               <option value="rejected">Rejected</option>
                             </select>

@@ -1,5 +1,5 @@
 export type PointStatus = 'confirmed' | 'unclear' | 'missing';
-export type PointDecision = 'active' | 'blocked' | 'rejected';
+export type PointDecision = 'active' | 'later' | 'blocked' | 'rejected';
 export type QuestionState = 'not_asked' | 'asked' | 'answered';
 export type QuestionGroup = 'scope' | 'deadline_budget' | 'design';
 
@@ -32,6 +32,7 @@ export interface BriefPoint {
   spans: TextSpan[];
   status: PointStatus;
   decision?: PointDecision;
+  fromReply?: boolean;
   reason?: string;
   isManualOverride?: boolean;
 }
@@ -119,6 +120,7 @@ export interface PreparedPayload {
 
 export interface BriefBuckets {
   safeToStart: BriefPoint[];
+  later: BriefPoint[];
   waitingOnAnswer: BriefPoint[];
   blocked: BriefPoint[];
   rejected: BriefPoint[];
@@ -596,9 +598,35 @@ function findSpanInText(text: string, quote: string): TextSpan | null {
 export function verifyBriefPoint(
   clientText: string,
   point: BriefPoint,
-  contradictions: ContradictionMatch[] = detectContradictions(clientText)
+  contradictions: ContradictionMatch[] = detectContradictions(clientText),
+  questions: ClientQuestion[] = []
 ): BriefPoint {
   const decision: PointDecision = point.decision ?? 'active';
+
+  if (point.fromReply) {
+    const replyPool = questions.map((q) => q.answer).join('\n');
+    const sourceText = replyPool.trim() ? replyPool : point.quote;
+    const span = findSpanInText(sourceText, point.quote);
+    if (!span) {
+      return {
+        ...point,
+        decision,
+        spans: [],
+        status: point.status === 'missing' ? 'missing' : 'unclear',
+      };
+    }
+    const vagueInQuote = findVagueWords(span.quote);
+    const partialMatch = findPartialOrPendingPhrase(`${span.quote} ${point.value}`);
+    const placeholderMatch = findUnfilledPlaceholder(`${span.quote} ${point.value}`);
+    const isUnclear =
+      vagueInQuote.length > 0 || partialMatch !== null || placeholderMatch !== null;
+    return {
+      ...point,
+      decision,
+      spans: [],
+      status: isUnclear ? 'unclear' : point.status === 'confirmed' ? 'confirmed' : 'unclear',
+    };
+  }
 
   if (point.isManualOverride) {
     const spans: TextSpan[] = [];
@@ -703,7 +731,11 @@ export function verifyBriefPoint(
  * Ensures all 8 checklist items exist (plus any extra user/reply-added items)
  * and verifies each against clientText.
  */
-export function verifyBriefPoints(clientText: string, points: BriefPoint[]): BriefPoint[] {
+export function verifyBriefPoints(
+  clientText: string,
+  points: BriefPoint[],
+  questions: ClientQuestion[] = []
+): BriefPoint[] {
   const contradictions = detectContradictions(clientText);
   const byCategory = new Map<ChecklistCategory, BriefPoint[]>();
 
@@ -718,7 +750,7 @@ export function verifyBriefPoints(clientText: string, points: BriefPoint[]): Bri
     const existingList = byCategory.get(category);
     if (existingList && existingList.length > 0) {
       for (const item of existingList) {
-        ordered.push(verifyBriefPoint(clientText, item, contradictions));
+        ordered.push(verifyBriefPoint(clientText, item, contradictions, questions));
       }
     } else {
       ordered.push(
@@ -735,7 +767,8 @@ export function verifyBriefPoints(clientText: string, points: BriefPoint[]): Bri
             decision: 'active',
             reason: `No ${CATEGORY_LABELS[category].toLowerCase()} details were mentioned.`,
           },
-          contradictions
+          contradictions,
+          questions
         )
       );
     }
@@ -921,10 +954,11 @@ export function buildQuestionsFromPoints(points: BriefPoint[]): ClientQuestion[]
 }
 
 /**
- * Splits points into Safe to start, Waiting on an answer, Blocked, and Rejected.
+ * Splits points into Safe to start, Later, Waiting on an answer, Blocked, and Rejected.
  */
 export function splitBriefBuckets(points: BriefPoint[]): BriefBuckets {
   const safeToStart: BriefPoint[] = [];
+  const later: BriefPoint[] = [];
   const waitingOnAnswer: BriefPoint[] = [];
   const blocked: BriefPoint[] = [];
   const rejected: BriefPoint[] = [];
@@ -935,6 +969,8 @@ export function splitBriefBuckets(points: BriefPoint[]): BriefBuckets {
       blocked.push(point);
     } else if (decision === 'rejected') {
       rejected.push(point);
+    } else if (decision === 'later') {
+      later.push(point);
     } else if (point.status === 'confirmed') {
       safeToStart.push(point);
     } else {
@@ -942,7 +978,7 @@ export function splitBriefBuckets(points: BriefPoint[]): BriefBuckets {
     }
   }
 
-  return { safeToStart, waitingOnAnswer, blocked, rejected };
+  return { safeToStart, later, waitingOnAnswer, blocked, rejected };
 }
 
 /**
@@ -963,6 +999,14 @@ export function formatBriefMarkdown(draft: BriefDraft): string {
     }
   }
   lines.push('');
+
+  if (buckets.later.length > 0) {
+    lines.push('## Later');
+    for (const point of buckets.later) {
+      lines.push(`- **${point.label}**: ${point.value}`);
+    }
+    lines.push('');
+  }
 
   lines.push('## Waiting on an answer');
   if (buckets.waitingOnAnswer.length === 0) {
@@ -1041,9 +1085,17 @@ export function processQuestionReply(
   }
 
   const targetQuestion = draft.questions.find((q) => q.id === questionId);
-  const vagueInReply = findVagueWords(trimmedReply);
-  const partialInReply = findPartialOrPendingPhrase(trimmedReply);
-  const placeholderInReply = findUnfilledPlaceholder(trimmedReply);
+
+  const laterMatch = trimmedReply.match(/(?:^|[;\n.])\s*Later\s*:\s*([^\n]+)/i);
+  const laterText = laterMatch ? laterMatch[1].trim() : '';
+  const launchPart = laterMatch
+    ? trimmedReply.slice(0, laterMatch.index ?? trimmedReply.length).replace(/[;\s]+$/, '').trim()
+    : trimmedReply;
+  const primaryReply = launchPart || trimmedReply;
+
+  const vagueInReply = findVagueWords(primaryReply);
+  const partialInReply = findPartialOrPendingPhrase(primaryReply);
+  const placeholderInReply = findUnfilledPlaceholder(primaryReply);
   const isUnclear =
     vagueInReply.length > 0 || partialInReply !== null || placeholderInReply !== null;
 
@@ -1053,9 +1105,11 @@ export function processQuestionReply(
     }
     return {
       ...point,
-      value: trimmedReply,
-      quote: trimmedReply,
-      spans: [{ start: 0, end: trimmedReply.length, quote: trimmedReply }],
+      value: primaryReply,
+      quote: primaryReply,
+      spans: [],
+      fromReply: true,
+      decision: 'active' as PointDecision,
       status: (isUnclear ? 'unclear' : 'confirmed') as PointStatus,
       reason:
         vagueInReply.length > 0
@@ -1068,11 +1122,30 @@ export function processQuestionReply(
     };
   });
 
-  // Detect new requests in the reply (e.g. "also add...", "we also need...", "plus a...")
   let addedCount = 0;
+  if (laterText) {
+    addedCount += 1;
+    updatedPoints = [
+      ...updatedPoints,
+      {
+        id: `pt-later-${Date.now()}`,
+        category: targetQuestion?.pointId === 'pt-pages' ? 'pages' : 'features',
+        label: 'Later scope (from reply)',
+        value: laterText,
+        quote: laterText,
+        spans: [],
+        fromReply: true,
+        decision: 'later',
+        status: 'confirmed',
+        reason: 'Deferred to Later by client reply.',
+      },
+    ];
+  }
+
+  // Detect new requests in the reply (e.g. "also add...", "we also need...", "plus a...")
   const newRequestPattern =
     /(?:also\s+(?:add|need|want|include)|we\s+also\s+need|plus\s+(?:a|an)?)\s+([^.!?\n]+)/gi;
-  for (const match of trimmedReply.matchAll(newRequestPattern)) {
+  for (const match of primaryReply.matchAll(newRequestPattern)) {
     const newPhrase = match[0].trim();
     const newVague = findVagueWords(newPhrase);
     const newPartial = findPartialOrPendingPhrase(newPhrase);
@@ -1087,6 +1160,7 @@ export function processQuestionReply(
         value: newPhrase,
         quote: newPhrase,
         spans: [],
+        fromReply: true,
         decision: 'active',
         status:
           newVague.length > 0 || newPartial || newPlaceholder ? 'unclear' : 'confirmed',
@@ -1358,7 +1432,7 @@ export function loadDraft(): BriefDraft | null {
     return {
       ...parsed,
       hideNames: typeof parsed.hideNames === 'string' ? parsed.hideNames : '',
-      points: verifyBriefPoints(clientText, parsed.points),
+      points: verifyBriefPoints(clientText, parsed.points, parsed.questions ?? []),
     };
   } catch {
     return null;
@@ -1417,7 +1491,7 @@ export function createVersion(
   const nextNumber = existing.length + 1;
   const { clientText } = separateChatLines(draft.rawText);
   const cloned = cloneDraft(draft);
-  cloned.points = verifyBriefPoints(clientText, cloned.points);
+  cloned.points = verifyBriefPoints(clientText, cloned.points, cloned.questions);
 
   const version: BriefVersion = {
     id: `ver-${Date.now()}-${nextNumber}`,

@@ -580,3 +580,44 @@ test('flags content "to be delivered" as Unclear', () => {
   });
   assert.equal(contentPoint.status, 'unclear');
 });
+
+test('processQuestionReply sets fromReply, empty spans, preserves status on re-verify, and separates Later items', () => {
+  const sample = createSampleDraft();
+  const featuresQ = sample.questions.find((q) => q.pointId === 'pt-features')!;
+  const reply =
+    'Launch: Before-and-after portfolio, 30-minute consultation booking, About page, and short Contact form; Later: client portal, blog, and advanced filtering.';
+
+  const res = processQuestionReply(sample, featuresQ.id, reply);
+  const updatedFeatures = res.updatedDraft.points.find((p) => p.id === 'pt-features')!;
+  const laterItem = res.updatedDraft.points.find((p) => p.decision === 'later')!;
+
+  assert.equal(updatedFeatures.fromReply, true);
+  assert.deepEqual(updatedFeatures.spans, []);
+  assert.equal(updatedFeatures.status, 'confirmed');
+
+  assert.ok(laterItem);
+  assert.equal(laterItem.fromReply, true);
+  assert.deepEqual(laterItem.spans, []);
+  assert.match(laterItem.value, /client portal, blog, and advanced filtering/);
+
+  // Re-verification against original message + saved questions preserves status & empty spans
+  const reverified = verifyBriefPoints(
+    sample.rawText,
+    res.updatedDraft.points,
+    res.updatedDraft.questions
+  );
+  const reverifiedFeatures = reverified.find((p) => p.id === 'pt-features')!;
+  const reverifiedDeadline = reverified.find((p) => p.id === 'pt-deadline')!;
+  assert.equal(reverifiedFeatures.status, 'confirmed');
+  assert.deepEqual(reverifiedFeatures.spans, []);
+  assert.ok(reverifiedDeadline.spans.length > 0);
+
+  // Later items are excluded from Safe to start and appear under ## Later
+  const buckets = splitBriefBuckets(reverified);
+  assert.ok(!buckets.safeToStart.some((p) => p.decision === 'later'));
+  assert.equal(buckets.later.length, 1);
+
+  const md = formatBriefMarkdown({ ...res.updatedDraft, points: reverified });
+  assert.match(md, /## Later/);
+  assert.ok(!md.split('## Later')[0].includes('client portal, blog, and advanced filtering'));
+});
