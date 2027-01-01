@@ -483,10 +483,26 @@ export function validateExtractedJson(data: unknown): ExtractedPoint[] | null {
 }
 
 const PARTIAL_OR_PENDING_RE =
-  /\b(?:mostly\s+(?:ready|done|finished|complete|written)|still\s+(?:designing|writing|working|deciding|figuring|waiting|building|unfinished|pending|in\s+progress|needs)|(?:half|partly|partially)\s+(?:ready|done|finished|complete|written)|work\s+in\s+progress|in\s+progress|not\s+ready\s+yet|not\s+yet\s+ready|pending|tbd|to\s+be\s+decided|needs\s+writing|not\s+finalized|not\s+confirmed)\b/i;
+  /\b(?:mostly\s+(?:ready|done|finished|complete|written)|still\s+(?:designing|writing|working|deciding|figuring|waiting|building|unfinished|pending|in\s+progress|needs)|(?:half|partly|partially)\s+(?:ready|done|finished|complete|written)|work\s+in\s+progress|in\s+progress|not\s+ready\s+yet|not\s+yet\s+ready|pending|tbd|to\s+be\s+decided|to\s+be\s+delivered|needs\s+writing|not\s+finalized|not\s+confirmed)\b/i;
+
+const MASK_TOKEN_RE = /^\[(?:PHONE|EMAIL|NAME)_\d+\]$/;
+const BRACKET_PLACEHOLDER_RE = /\[[^\[\]\n]{1,40}\]/g;
 
 /**
- * Detects partial or pending status phrases (e.g. "mostly ready", "still designing").
+ * Detects unfilled bracket placeholders like [number] or [date],
+ * ignoring browser-masking tokens ([PHONE_1], [EMAIL_1], [NAME_1]).
+ */
+export function findUnfilledPlaceholder(text: string): string | null {
+  for (const match of text.matchAll(BRACKET_PLACEHOLDER_RE)) {
+    if (!MASK_TOKEN_RE.test(match[0])) {
+      return match[0];
+    }
+  }
+  return null;
+}
+
+/**
+ * Detects partial or pending status phrases (e.g. "mostly ready", "still designing", "to be delivered").
  */
 export function findPartialOrPendingPhrase(text: string): string | null {
   const match = text.match(PARTIAL_OR_PENDING_RE);
@@ -661,6 +677,17 @@ export function verifyBriefPoint(
       spans: [span],
       status: 'unclear',
       reason: `Indicates partial or pending work ("${partialMatch}") that needs confirmation.`,
+    };
+  }
+
+  const placeholderMatch = findUnfilledPlaceholder(`${span.quote} ${point.value}`);
+  if (placeholderMatch) {
+    return {
+      ...point,
+      decision,
+      spans: [span],
+      status: 'unclear',
+      reason: `Contains unfilled placeholder ${placeholderMatch} that needs a concrete value.`,
     };
   }
 
@@ -1016,7 +1043,9 @@ export function processQuestionReply(
   const targetQuestion = draft.questions.find((q) => q.id === questionId);
   const vagueInReply = findVagueWords(trimmedReply);
   const partialInReply = findPartialOrPendingPhrase(trimmedReply);
-  const isUnclear = vagueInReply.length > 0 || partialInReply !== null;
+  const placeholderInReply = findUnfilledPlaceholder(trimmedReply);
+  const isUnclear =
+    vagueInReply.length > 0 || partialInReply !== null || placeholderInReply !== null;
 
   let updatedPoints = draft.points.map((point) => {
     if (!targetQuestion || point.id !== targetQuestion.pointId) {
@@ -1033,7 +1062,9 @@ export function processQuestionReply(
           ? `Reply contains vague wording (${vagueInReply.join(', ')}) and stays Unclear.`
           : partialInReply
             ? `Reply indicates partial or pending work ("${partialInReply}") and stays Unclear.`
-            : 'Confirmed from client reply.',
+            : placeholderInReply
+              ? `Reply contains unfilled placeholder ${placeholderInReply} and stays Unclear.`
+              : 'Confirmed from client reply.',
     };
   });
 
@@ -1045,6 +1076,7 @@ export function processQuestionReply(
     const newPhrase = match[0].trim();
     const newVague = findVagueWords(newPhrase);
     const newPartial = findPartialOrPendingPhrase(newPhrase);
+    const newPlaceholder = findUnfilledPlaceholder(newPhrase);
     addedCount += 1;
     updatedPoints = [
       ...updatedPoints,
@@ -1056,13 +1088,16 @@ export function processQuestionReply(
         quote: newPhrase,
         spans: [],
         decision: 'active',
-        status: newVague.length > 0 || newPartial ? 'unclear' : 'confirmed',
+        status:
+          newVague.length > 0 || newPartial || newPlaceholder ? 'unclear' : 'confirmed',
         reason:
           newVague.length > 0
             ? `New request from reply contains vague wording (${newVague.join(', ')}).`
             : newPartial
               ? `New request from reply indicates partial or pending work ("${newPartial}").`
-              : 'New request added from client reply.',
+              : newPlaceholder
+                ? `New request from reply contains unfilled placeholder ${newPlaceholder}.`
+                : 'New request added from client reply.',
       },
     ];
   }

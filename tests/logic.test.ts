@@ -9,6 +9,7 @@ import {
   createVersion,
   detectContradictions,
   diffDrafts,
+  findUnfilledPlaceholder,
   findVagueWords,
   formatBriefMarkdown,
   getProgressCounts,
@@ -520,4 +521,62 @@ test('flags partial or pending phrases like mostly ready and still designing as 
     status: 'confirmed',
   });
   assert.equal(designPoint.status, 'unclear');
+});
+
+test('flags unfilled placeholders like [number] or [date] as Unclear while ignoring masking tokens', () => {
+  assert.equal(findUnfilledPlaceholder('Launch by [date] with [number] pages'), '[date]');
+  assert.equal(
+    findUnfilledPlaceholder('Contact [NAME_1] at [EMAIL_1] or [PHONE_1]'),
+    null
+  );
+
+  const clientText =
+    'We need [number] pages by [date]. Contact [NAME_1] at [EMAIL_1] or [PHONE_1].';
+
+  const pagesWithPlaceholder = verifyBriefPoint(clientText, {
+    id: 'pt-pages',
+    category: 'pages',
+    label: 'Pages',
+    value: '[number] pages',
+    quote: '[number] pages',
+    spans: [],
+    status: 'confirmed',
+  });
+  assert.equal(pagesWithPlaceholder.status, 'unclear');
+
+  const deadlineWithPlaceholder = verifyBriefPoint(clientText, {
+    id: 'pt-deadline',
+    category: 'deadline',
+    label: 'Deadline',
+    value: 'Launch by [date]',
+    quote: 'by [date]',
+    spans: [],
+    status: 'confirmed',
+  });
+  assert.equal(deadlineWithPlaceholder.status, 'unclear');
+
+  const maskedTokenPoint = verifyBriefPoint(clientText, {
+    id: 'pt-features',
+    category: 'features',
+    label: 'Features',
+    value: 'Contact [NAME_1] at [EMAIL_1] or [PHONE_1]',
+    quote: 'Contact [NAME_1] at [EMAIL_1] or [PHONE_1]',
+    spans: [],
+    status: 'confirmed',
+  });
+  assert.equal(maskedTokenPoint.status, 'confirmed');
+});
+
+test('flags content "to be delivered" as Unclear', () => {
+  const clientText = 'All page copy and photos are still to be delivered next month.';
+  const contentPoint = verifyBriefPoint(clientText, {
+    id: 'pt-content',
+    category: 'content',
+    label: 'Content',
+    value: 'Copy and photos to be delivered',
+    quote: 'copy and photos are still to be delivered',
+    spans: [],
+    status: 'confirmed',
+  });
+  assert.equal(contentPoint.status, 'unclear');
 });
