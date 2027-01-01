@@ -13,10 +13,17 @@ interface VercelResponse {
   json: (data: unknown) => void;
 }
 
+export interface HandlerDeps {
+  fetchFn?: typeof fetch;
+  retryDelayMs?: number;
+  timeoutMs?: number;
+}
+
 const MAX_INPUT_CHARS = 12000;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 10;
 const LLM_TIMEOUT_MS = 20_000;
+const RETRY_DELAY_MS = 2_000;
 
 const requestLog = new Map<string, number[]>();
 
@@ -42,6 +49,23 @@ function isRateLimited(ip: string, now: number): { limited: boolean; retryAfterS
   recent.push(now);
   requestLog.set(ip, recent);
   return { limited: false, retryAfterSec: 0 };
+}
+
+function waitWithSignal(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    return Promise.reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 const BRIEF_SCHEMA = {
@@ -95,7 +119,11 @@ const SYSTEM_PROMPT = [
   'Set status to "unclear" when vague (e.g. modern, simple, ASAP, quickly) or contradictory, and include the verbatim substring.',
 ].join(' ');
 
-export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
+export default async function handler(
+  req: VercelRequest,
+  res: VercelResponse,
+  deps: HandlerDeps = {}
+): Promise<void> {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     res.status(405).json({ error: 'Method not allowed' });
@@ -137,33 +165,52 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     return;
   }
 
+  const fetchFn = deps.fetchFn ?? fetch;
+  const retryDelayMs = deps.retryDelayMs ?? RETRY_DELAY_MS;
+  const timeoutMs = deps.timeoutMs ?? LLM_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), LLM_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  const requestInit: RequestInit = {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    signal: controller.signal,
+    body: JSON.stringify({
+      model,
+      temperature: 0,
+      response_format: {
+        type: 'json_schema',
+        json_schema: BRIEF_SCHEMA,
+      },
+      messages: [
+        { role: 'system', content: SYSTEM_PROMPT },
+        {
+          role: 'user',
+          content: `<client_message_data>\n${maskedText}\n</client_message_data>`,
+        },
+      ],
+    }),
+  };
 
   try {
-    const response = await fetch(apiUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      signal: controller.signal,
-      body: JSON.stringify({
-        model,
-        temperature: 0,
-        response_format: {
-          type: 'json_schema',
-          json_schema: BRIEF_SCHEMA,
-        },
-        messages: [
-          { role: 'system', content: SYSTEM_PROMPT },
-          {
-            role: 'user',
-            content: `<client_message_data>\n${maskedText}\n</client_message_data>`,
-          },
-        ],
-      }),
-    });
+    let response = await fetchFn(apiUrl, requestInit);
+
+    if (response.status === 503) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs > retryDelayMs) {
+        await waitWithSignal(retryDelayMs, controller.signal);
+        response = await fetchFn(apiUrl, requestInit);
+      }
+      if (response.status === 503) {
+        res.status(503).json({ error: 'The AI service is busy. Try again shortly.' });
+        return;
+      }
+    }
 
     if (!response.ok) {
       res.status(502).json({ error: `LLM provider returned status ${response.status}.` });
