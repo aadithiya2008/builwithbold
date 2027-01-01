@@ -1142,6 +1142,87 @@ select {
   margin: 0;
 }
 
+.print-brief {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 18mm;
+  }
+
+  html,
+  body {
+    background: #FFFFFF !important;
+    color: #000000 !important;
+    font-size: 11pt;
+    line-height: 1.5;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  .app-shell {
+    display: none !important;
+  }
+
+  .print-brief {
+    display: block !important;
+    color: #000000;
+    background: #FFFFFF;
+    width: 100%;
+    overflow: visible;
+  }
+
+  .print-brief-header {
+    border-bottom: 1px solid #000000;
+    padding-bottom: 8pt;
+    margin-bottom: 14pt;
+  }
+
+  .print-brief-title {
+    font-family: var(--font-serif);
+    font-size: 18pt;
+    margin: 0 0 4pt;
+    color: #000000;
+  }
+
+  .print-brief-meta {
+    font-size: 9pt;
+    color: #333333;
+    margin: 0;
+  }
+
+  .print-h2 {
+    font-family: var(--font-serif);
+    font-size: 13pt;
+    margin: 14pt 0 6pt;
+    color: #000000;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .print-ul {
+    margin: 0 0 10pt;
+    padding-left: 16pt;
+  }
+
+  .print-li {
+    margin-bottom: 5pt;
+    break-inside: avoid;
+    page-break-inside: avoid;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .print-p {
+    margin: 0 0 8pt;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+}
+
 @media (max-width: 1024px) {
   .topbar {
     padding: 14px 18px 0;

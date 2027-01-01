@@ -558,14 +558,83 @@ export default function App() {
     }
   }
 
-  function handleDownloadBrief() {
-    const blob = new Blob([briefEditorValue], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'briefready-brief.md';
-    link.click();
-    URL.revokeObjectURL(url);
+  function handleDownloadPdf() {
+    const prevTitle = document.title;
+    document.title = 'BriefReady-brief';
+    const restore = () => {
+      document.title = prevTitle;
+      window.removeEventListener('afterprint', restore);
+    };
+    window.addEventListener('afterprint', restore);
+    window.print();
+    window.setTimeout(restore, 1000);
+  }
+
+  function renderInlineBold(text: string): ReactNode {
+    const parts = text.split(/(\*\*[^*]+\*\*)/g);
+    return parts.map((part, idx) => {
+      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+        return <strong key={idx}>{part.slice(2, -2)}</strong>;
+      }
+      return part;
+    });
+  }
+
+  function renderPrintableBrief(markdown: string): ReactNode {
+    const lines = markdown.split(/\r?\n/);
+    const nodes: ReactNode[] = [];
+    let listItems: ReactNode[] = [];
+
+    const flushList = (keyPrefix: string) => {
+      if (listItems.length > 0) {
+        nodes.push(
+          <ul key={`ul-${keyPrefix}`} className="print-ul">
+            {listItems}
+          </ul>
+        );
+        listItems = [];
+      }
+    };
+
+    lines.forEach((rawLine, idx) => {
+      const line = rawLine.trim();
+      if (!line) {
+        flushList(String(idx));
+        return;
+      }
+      if (line.startsWith('# ')) {
+        flushList(String(idx));
+        return;
+      }
+      if (line.startsWith('## ') || line.startsWith('### ')) {
+        flushList(String(idx));
+        const headingText = line.replace(/^#{2,3}\s+/, '');
+        nodes.push(
+          <h2 key={`h-${idx}`} className="print-h2">
+            {renderInlineBold(headingText)}
+          </h2>
+        );
+        return;
+      }
+      if (line.startsWith('- ') || line.startsWith('* ')) {
+        listItems.push(
+          <li key={`li-${idx}`} className="print-li">
+            {renderInlineBold(line.slice(2))}
+          </li>
+        );
+        return;
+      }
+      flushList(String(idx));
+      const cleanLine = line.startsWith('> ') ? line.slice(2) : line;
+      nodes.push(
+        <p key={`p-${idx}`} className="print-p">
+          {renderInlineBold(cleanLine)}
+        </p>
+      );
+    });
+
+    flushList('end');
+    return nodes;
   }
 
   function renderHighlightedSource(): ReactNode {
@@ -673,6 +742,7 @@ export default function App() {
     );
 
   return (
+    <>
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar-row">
@@ -925,10 +995,10 @@ export default function App() {
                 <button
                   type="button"
                   className="btn btn--primary btn--sm"
-                  onClick={handleDownloadBrief}
+                  onClick={handleDownloadPdf}
                   disabled={!hasResult}
                 >
-                  Download .md
+                  Download PDF
                 </button>
               </div>
             </div>
@@ -1833,5 +1903,15 @@ export default function App() {
         </main>
       )}
     </div>
+    <article className="print-brief" aria-hidden="true">
+      <header className="print-brief-header">
+        <h1 className="print-brief-title">Project Brief</h1>
+        <p className="print-brief-meta">
+          {new Date().toLocaleDateString()} · Built By HACK WINNERS
+        </p>
+      </header>
+      <div>{renderPrintableBrief(briefEditorValue)}</div>
+    </article>
+  </>
   );
 }
