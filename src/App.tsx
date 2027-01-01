@@ -102,9 +102,45 @@ function LockIcon() {
   );
 }
 
+const COLUMN_RATIOS_KEY = 'briefready:column-ratios:v1';
+const DEFAULT_COLUMN_RATIOS: [number, number, number] = [1, 2, 1];
+const MIN_COL_WIDTHS: [number, number, number] = [220, 360, 220];
+
+function loadColumnRatios(): [number, number, number] {
+  try {
+    const raw = window.localStorage.getItem(COLUMN_RATIOS_KEY);
+    if (!raw) return DEFAULT_COLUMN_RATIOS;
+    const parsed = JSON.parse(raw) as unknown;
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 3 &&
+      parsed.every((n) => typeof n === 'number' && Number.isFinite(n) && n > 0.1)
+    ) {
+      return [parsed[0], parsed[1], parsed[2]];
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return DEFAULT_COLUMN_RATIOS;
+}
+
+function saveColumnRatios(ratios: [number, number, number]): string | null {
+  try {
+    window.localStorage.setItem(COLUMN_RATIOS_KEY, JSON.stringify(ratios));
+    return null;
+  } catch (err) {
+    return err instanceof Error
+      ? `Could not save column layout to localStorage: ${err.message}`
+      : 'Could not save column layout to localStorage.';
+  }
+}
+
 export default function App() {
   const [draft, setDraft] = useState<BriefDraft>(() => loadDraft() ?? createSampleDraft());
   const [versions, setVersions] = useState<BriefVersion[]>(() => loadVersions());
+  const [columnRatios, setColumnRatios] = useState<[number, number, number]>(() =>
+    loadColumnRatios()
+  );
   const [topTab, setTopTab] = useState<TopTabId>('workspace');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [isLoading, setIsLoading] = useState(false);
@@ -125,8 +161,14 @@ export default function App() {
 
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const briefPointRefs = useRef<Record<string, HTMLElement | null>>({});
+  const colRefs = useRef<[HTMLElement | null, HTMLElement | null, HTMLElement | null]>([
+    null,
+    null,
+    null,
+  ]);
 
   const prepared = preparePayloadForApi(draft.rawText, draft.hideNames);
+  const hasResult = draft.points.length > 0;
   const counts = getProgressCounts(draft.points);
   const buckets = splitBriefBuckets(draft.points);
   const generatedBrief = formatBriefMarkdown(draft);
@@ -134,7 +176,79 @@ export default function App() {
   const textChanged = hasTextChanged(draft.rawText, draft.lastAnalyzedText);
   const showChangedWarning = textChanged && draft.lastAnalyzedText.trim().length > 0;
   const isOverLimit = prepared.maskedText.length > MAX_CLIENT_CHARS;
-  const isEmpty = draft.rawText.trim().length === 0 && draft.points.length === 0;
+
+  function persistRatios(next: [number, number, number]) {
+    setColumnRatios(next);
+    const err = saveColumnRatios(next);
+    if (err) setErrorMessage(err);
+  }
+
+  function startColumnResize(dividerIndex: 0 | 1, startX: number) {
+    const leftEl = colRefs.current[dividerIndex];
+    const rightEl = colRefs.current[dividerIndex + 1];
+    if (!leftEl || !rightEl) return;
+
+    const startLeftW = leftEl.getBoundingClientRect().width;
+    const startRightW = rightEl.getBoundingClientRect().width;
+    const totalW = startLeftW + startRightW;
+    const minLeft = MIN_COL_WIDTHS[dividerIndex];
+    const minRight = MIN_COL_WIDTHS[dividerIndex + 1];
+    if (totalW < minLeft + minRight) return;
+
+    const startRatios: [number, number, number] = [...columnRatios];
+    const pairSum = startRatios[dividerIndex] + startRatios[dividerIndex + 1];
+    let latestRatios: [number, number, number] = [...startRatios];
+
+    const onMove = (e: PointerEvent) => {
+      const delta = e.clientX - startX;
+      const clampedLeft = Math.min(totalW - minRight, Math.max(minLeft, startLeftW + delta));
+      const newLeftRatio = (clampedLeft / totalW) * pairSum;
+      const newRightRatio = pairSum - newLeftRatio;
+
+      latestRatios = [...startRatios];
+      latestRatios[dividerIndex] = newLeftRatio;
+      latestRatios[dividerIndex + 1] = newRightRatio;
+      setColumnRatios(latestRatios);
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      persistRatios(latestRatios);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }
+
+  function handleResizerKeyDown(dividerIndex: 0 | 1, event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+
+    const leftEl = colRefs.current[dividerIndex];
+    const rightEl = colRefs.current[dividerIndex + 1];
+    if (!leftEl || !rightEl) return;
+
+    const startLeftW = leftEl.getBoundingClientRect().width;
+    const startRightW = rightEl.getBoundingClientRect().width;
+    const totalW = startLeftW + startRightW;
+    const minLeft = MIN_COL_WIDTHS[dividerIndex];
+    const minRight = MIN_COL_WIDTHS[dividerIndex + 1];
+    if (totalW < minLeft + minRight) return;
+
+    const step = event.key === 'ArrowRight' ? 24 : -24;
+    const clampedLeft = Math.min(totalW - minRight, Math.max(minLeft, startLeftW + step));
+    const pairSum = columnRatios[dividerIndex] + columnRatios[dividerIndex + 1];
+    const newLeftRatio = (clampedLeft / totalW) * pairSum;
+    const next: [number, number, number] = [...columnRatios];
+    next[dividerIndex] = newLeftRatio;
+    next[dividerIndex + 1] = pairSum - newLeftRatio;
+    persistRatios(next);
+  }
+
+  function handleResizerReset() {
+    persistRatios([...DEFAULT_COLUMN_RATIOS]);
+  }
 
   useEffect(() => {
     const res = saveDraft(draft);
@@ -541,7 +655,6 @@ export default function App() {
           <div className="brand-group">
             <div className="brand-title-row">
               <h1 className="brand-title">BriefReady</h1>
-              <span className="sample-pill">8-Point Verification</span>
             </div>
             <p className="brand-tagline">
               The AI drafts, the code verifies, and you decide.
@@ -549,22 +662,17 @@ export default function App() {
           </div>
 
           <div className="topbar-meta">
-            <div className="progress-strip" aria-label="Verification progress">
-              <StatusBadge status="confirmed" count={counts.confirmed} />
-              <StatusBadge status="unclear" count={counts.unclear} />
-              <StatusBadge status="missing" count={counts.missing} />
-            </div>
+            {hasResult && (
+              <div className="progress-strip" aria-label="Verification progress">
+                <StatusBadge status="confirmed" count={counts.confirmed} />
+                <StatusBadge status="unclear" count={counts.unclear} />
+                <StatusBadge status="missing" count={counts.missing} />
+              </div>
+            )}
             <span className="privacy-badge">
               <LockIcon />
               <span>Saved locally in browser · Never logged on server</span>
             </span>
-            <button
-              type="button"
-              className="btn btn--sm"
-              onClick={() => setConfirmDeleteProject(true)}
-            >
-              Delete project
-            </button>
           </div>
         </div>
 
@@ -591,37 +699,12 @@ export default function App() {
                 onKeyDown={(e) => handleTabKeyDown(e, index)}
               >
                 <span>{tab.label}</span>
-                <span className="tab-count">{count}</span>
+                {hasResult && <span className="tab-count">{count}</span>}
               </button>
             );
           })}
         </nav>
       </header>
-
-      {confirmDeleteProject && (
-        <div className="confirm-bar" role="alertdialog" aria-label="Confirm delete project">
-          <span>
-            Delete this project? This permanently clears the current draft, notes, and all saved
-            versions from localStorage.
-          </span>
-          <div className="btn-group">
-            <button
-              type="button"
-              className="btn btn--primary btn--sm"
-              onClick={handleConfirmDeleteProject}
-            >
-              Confirm delete
-            </button>
-            <button
-              type="button"
-              className="btn btn--sm"
-              onClick={() => setConfirmDeleteProject(false)}
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
 
       {topTab === 'workspace' ? (
         <main
@@ -629,87 +712,105 @@ export default function App() {
           role="tabpanel"
           aria-labelledby="top-tab-workspace"
           className="workspace-grid"
+          style={{
+            gridTemplateColumns: `minmax(220px, ${columnRatios[0]}fr) 12px minmax(360px, ${columnRatios[1]}fr) 12px minmax(220px, ${columnRatios[2]}fr)`,
+          }}
         >
           {/* Column 1: Client message, paste box, Hide these names, send preview, AI label, Analyze */}
-          <section className="workspace-col" aria-label="Client message and masking">
-            <div className="panel-header">
-              <div>
-                <h2 className="panel-title">Client&apos;s Original Message</h2>
-                <p className="panel-subtitle">
-                  Treated strictly as data. Chat prefixes are separated automatically.
-                </p>
+          <section
+            ref={(el) => {
+              colRefs.current[0] = el;
+            }}
+            className="workspace-col workspace-col--narrow workspace-col--left"
+            aria-label="Client message and masking"
+          >
+            <div className="workspace-col-body">
+              <div className="panel-header">
+                <div>
+                  <h2 className="panel-title">Client&apos;s Original Message</h2>
+                  <p className="panel-subtitle">
+                    Paste an email or chat. Personal details are hidden before AI analysis.
+                  </p>
+                </div>
               </div>
-            </div>
 
-            {showChangedWarning && (
-              <div className="warning-banner" role="status">
-                <StatusIcon status="unclear" />
-                <span>
-                  Original message changed after analysis. Re-analyze to update quotes and
-                  statuses.
-                </span>
-              </div>
-            )}
-
-            <label htmlFor="client-message" className="field-label">
-              Pasted request or chat transcript
-            </label>
-            <textarea
-              id="client-message"
-              className="textarea textarea--message"
-              value={draft.rawText}
-              onChange={(e) => setDraft((prev) => ({ ...prev, rawText: e.target.value }))}
-              placeholder="Paste the client's email or chat transcript (e.g. Client: ... / Freelancer: ...)..."
-            />
-
-            <div className="mask-box">
-              <label htmlFor="hide-names" className="field-label">
-                Hide these names (comma or line separated)
-              </label>
-              <input
-                id="hide-names"
-                className="input"
-                value={draft.hideNames}
-                onChange={(e) => setDraft((prev) => ({ ...prev, hideNames: e.target.value }))}
-                placeholder="e.g. Alder & Stone, Maya"
-              />
-            </div>
-
-            {prepared.hasChatLabels && (
-              <div className="freelancer-note">
-                Separated {prepared.freelancerLines.length} freelancer{' '}
-                {prepared.freelancerLines.length === 1 ? 'line' : 'lines'} from client text. Only
-                client lines are sent and verified.
-              </div>
-            )}
-
-            {!showChangedWarning && draft.points.some((p) => p.spans.length > 0) && (
-              <div className="source-highlight-box">
-                <div className="preview-header">
-                  <span className="preview-label">
-                    Verified quote highlights (hover, tap, or tab)
+              {showChangedWarning && (
+                <div className="warning-banner" role="status">
+                  <StatusIcon status="unclear" />
+                  <span>
+                    Original message changed after analysis. Re-analyze to update quotes and
+                    statuses.
                   </span>
                 </div>
-                <div className="source-highlight-body">{renderHighlightedSource()}</div>
-              </div>
-            )}
+              )}
 
-            <div className="preview-box" aria-live="polite">
-              <div className="preview-header">
-                <span className="preview-label">
-                  Preview sent to third-party AI (My notes excluded)
-                </span>
-                <span className="preview-counts">
-                  {prepared.counts.emails} email · {prepared.counts.phones} phone ·{' '}
-                  {prepared.counts.names} name masked
-                </span>
+              <label htmlFor="client-message" className="field-label">
+                Pasted request or chat transcript
+              </label>
+              <textarea
+                id="client-message"
+                className="textarea textarea--message"
+                value={draft.rawText}
+                onChange={(e) => setDraft((prev) => ({ ...prev, rawText: e.target.value }))}
+                placeholder="Paste the client's email or chat transcript (e.g. Client: ... / Freelancer: ...)..."
+              />
+
+              <div className="mask-box">
+                <label htmlFor="hide-names" className="field-label">
+                  Hide these names (comma or line separated)
+                </label>
+                <input
+                  id="hide-names"
+                  className="input"
+                  value={draft.hideNames}
+                  onChange={(e) => setDraft((prev) => ({ ...prev, hideNames: e.target.value }))}
+                  placeholder="e.g. Alder & Stone, Maya"
+                />
               </div>
-              <pre className="preview-text">
-                {prepared.maskedText.trim() ? prepared.maskedText : 'Nothing to send yet.'}
-              </pre>
+
+              {prepared.hasChatLabels && (
+                <div className="freelancer-note">
+                  Separated {prepared.freelancerLines.length} freelancer{' '}
+                  {prepared.freelancerLines.length === 1 ? 'line' : 'lines'} from client text. Only
+                  client lines are sent and verified.
+                </div>
+              )}
+
+              {!showChangedWarning && draft.points.some((p) => p.spans.length > 0) && (
+                <div className="source-highlight-box">
+                  <div className="preview-header">
+                    <span className="preview-label">
+                      Verified quote highlights (hover, tap, or tab)
+                    </span>
+                  </div>
+                  <div className="source-highlight-body">{renderHighlightedSource()}</div>
+                </div>
+              )}
+
+              <div
+                className={`preview-box ${!prepared.maskedText.trim() ? 'preview-box--empty' : ''}`}
+                aria-live="polite"
+              >
+                <div className="preview-header">
+                  <span className="preview-label">
+                    Preview sent to third-party AI (My notes excluded)
+                  </span>
+                  {prepared.maskedText.trim() ? (
+                    <span className="preview-counts">
+                      {prepared.counts.emails} email · {prepared.counts.phones} phone ·{' '}
+                      {prepared.counts.names} name masked
+                    </span>
+                  ) : (
+                    <span className="preview-empty-note">Nothing to send yet.</span>
+                  )}
+                </div>
+                {prepared.maskedText.trim() && (
+                  <pre className="preview-text">{prepared.maskedText}</pre>
+                )}
+              </div>
             </div>
 
-            <div className="panel-actions">
+            <div className="panel-actions panel-actions--pinned">
               <div className="btn-group">
                 <button
                   type="button"
@@ -724,10 +825,11 @@ export default function App() {
                 >
                   {isLoading ? 'Analyzing...' : 'Analyze & Verify'}
                 </button>
-                <button type="button" className="btn btn--sm" onClick={handleLoadSample}>
-                  Load sample
-                </button>
-                <button type="button" className="btn btn--ghost btn--sm" onClick={handleClearWorkspace}>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  onClick={handleClearWorkspace}
+                >
                   Clear
                 </button>
               </div>
@@ -741,8 +843,31 @@ export default function App() {
             </div>
           </section>
 
+          <div
+            role="separator"
+            tabIndex={0}
+            aria-orientation="vertical"
+            aria-label="Resize client message and brief columns"
+            aria-valuemin={MIN_COL_WIDTHS[0]}
+            aria-valuemax={1000}
+            aria-valuenow={Math.round(columnRatios[0] * 100)}
+            className="col-resizer"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              startColumnResize(0, e.clientX);
+            }}
+            onKeyDown={(e) => handleResizerKeyDown(0, e)}
+            onDoubleClick={handleResizerReset}
+          />
+
           {/* Column 2: The brief, with each point's status shown and two-way quote highlighting */}
-          <section className="workspace-col" aria-label="Verified brief">
+          <section
+            ref={(el) => {
+              colRefs.current[1] = el;
+            }}
+            className="workspace-col workspace-col--wide"
+            aria-label="Verified brief"
+          >
             <div className="brief-doc-header">
               <div>
                 <h2 className="panel-title">Verified Project Brief</h2>
@@ -751,13 +876,19 @@ export default function App() {
                 </p>
               </div>
               <div className="btn-group">
-                <button type="button" className="btn btn--sm" onClick={handleCopyBrief}>
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  onClick={handleCopyBrief}
+                  disabled={!hasResult}
+                >
                   {copiedBrief ? 'Copied Brief' : 'Copy Brief'}
                 </button>
                 <button
                   type="button"
                   className="btn btn--primary btn--sm"
                   onClick={handleDownloadBrief}
+                  disabled={!hasResult}
                 >
                   Download .md
                 </button>
@@ -793,15 +924,15 @@ export default function App() {
                   <div className="skeleton-card" />
                 </div>
               </div>
-            ) : isEmpty ? (
+            ) : !hasResult ? (
               <div className="empty-state">
                 <h3>No client request loaded</h3>
                 <p>
-                  Paste a client&apos;s message on the left or load the sample project request to
-                  inspect how BriefReady masks and verifies every requirement.
+                  Paste a client&apos;s message on the left and click Analyze &amp; Verify, or load
+                  the sample request to see how BriefReady works.
                 </p>
                 <button type="button" className="btn btn--primary" onClick={handleLoadSample}>
-                  Load sample request
+                  Load sample
                 </button>
               </div>
             ) : (
@@ -934,11 +1065,36 @@ export default function App() {
             )}
           </section>
 
+          <div
+            role="separator"
+            tabIndex={0}
+            aria-orientation="vertical"
+            aria-label="Resize brief and questions columns"
+            aria-valuemin={MIN_COL_WIDTHS[1]}
+            aria-valuemax={1000}
+            aria-valuenow={Math.round(columnRatios[1] * 100)}
+            className="col-resizer"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              startColumnResize(1, e.clientX);
+            }}
+            onKeyDown={(e) => handleResizerKeyDown(1, e)}
+            onDoubleClick={handleResizerReset}
+          />
+
           {/* Column 3: AI questions, their states and reply boxes */}
-          <section className="workspace-col" aria-label="AI questions">
+          <section
+            ref={(el) => {
+              colRefs.current[2] = el;
+            }}
+            className="workspace-col workspace-col--narrow"
+            aria-label="AI questions"
+          >
             <div className="panel-header">
               <div>
-                <h2 className="panel-title">Questions ({unansweredCount} open)</h2>
+                <h2 className="panel-title">
+                  {hasResult ? `Questions (${unansweredCount} open)` : 'Questions'}
+                </h2>
                 <p className="panel-subtitle">
                   Ordered: scope, deadline &amp; budget, then design.
                 </p>
@@ -962,11 +1118,13 @@ export default function App() {
                 value={newQuestion}
                 onChange={(e) => setNewQuestion(e.target.value)}
                 placeholder={
-                  draft.questions.length >= MAX_QUESTIONS
-                    ? `Max ${MAX_QUESTIONS} questions reached`
-                    : 'Add a plain-language question...'
+                  !hasResult
+                    ? 'Analyse a message first...'
+                    : draft.questions.length >= MAX_QUESTIONS
+                      ? `Max ${MAX_QUESTIONS} questions reached`
+                      : 'Add a plain-language question...'
                 }
-                disabled={draft.questions.length >= MAX_QUESTIONS}
+                disabled={!hasResult || draft.questions.length >= MAX_QUESTIONS}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') handleAddQuestion();
                 }}
@@ -975,13 +1133,18 @@ export default function App() {
                 type="button"
                 className="btn btn--primary btn--sm"
                 onClick={handleAddQuestion}
-                disabled={draft.questions.length >= MAX_QUESTIONS}
+                disabled={!hasResult || draft.questions.length >= MAX_QUESTIONS}
               >
                 Add
               </button>
             </div>
 
-            {draft.questions.length === 0 ? (
+            {!hasResult ? (
+              <div className="empty-state">
+                <h3>Analyse a message to get questions.</h3>
+                <p>Follow-up questions appear here once a client message is analysed.</p>
+              </div>
+            ) : draft.questions.length === 0 ? (
               <div className="empty-state">
                 <h3>No open questions</h3>
                 <p>All 8 checklist items are confirmed or marked.</p>
@@ -1043,7 +1206,7 @@ export default function App() {
           aria-labelledby="top-tab-details"
           className="details-grid"
         >
-          {/* Left column in Details: My Notes + Blocked & Rejected + Versions */}
+          {/* Left column in Details: My Notes + Blocked & Rejected + Versions + Delete project */}
           <div className="left-column">
             <section className="panel" aria-label="My notes">
               <div className="panel-header">
@@ -1053,7 +1216,39 @@ export default function App() {
                     Private scratchpad stored only in your browser. Never sent to the AI.
                   </p>
                 </div>
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  onClick={() => setConfirmDeleteProject(true)}
+                >
+                  Delete project
+                </button>
               </div>
+
+              {confirmDeleteProject && (
+                <div className="confirm-bar" role="alertdialog" aria-label="Confirm delete project">
+                  <span>
+                    Delete this project? This permanently clears the current draft, notes, and all
+                    saved versions from localStorage.
+                  </span>
+                  <div className="btn-group">
+                    <button
+                      type="button"
+                      className="btn btn--primary btn--sm"
+                      onClick={handleConfirmDeleteProject}
+                    >
+                      Confirm delete
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      onClick={() => setConfirmDeleteProject(false)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <label htmlFor="my-notes" className="field-label">
                 Internal notes

@@ -205,8 +205,8 @@ select {
   margin: 0 auto;
   padding: 20px 24px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr);
-  gap: 20px;
+  grid-template-columns: minmax(220px, 1fr) 12px minmax(360px, 2fr) 12px minmax(220px, 1fr);
+  gap: 0;
   align-items: stretch;
 }
 
@@ -219,6 +219,77 @@ select {
   height: calc(100vh - 150px);
   overflow-y: auto;
   min-width: 0;
+}
+
+.workspace-col--narrow {
+  min-width: 220px;
+}
+
+.workspace-col--wide {
+  min-width: 360px;
+}
+
+.workspace-col--left {
+  display: flex;
+  flex-direction: column;
+}
+
+.workspace-col-body {
+  flex: 1;
+}
+
+.panel-actions--pinned {
+  position: sticky;
+  bottom: -20px;
+  background: var(--surface);
+  margin-top: auto;
+  padding-top: 12px;
+  padding-bottom: 2px;
+  border-top: 1px solid var(--border);
+  z-index: 2;
+}
+
+.col-resizer {
+  width: 12px;
+  cursor: col-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  touch-action: none;
+  border-radius: 4px;
+}
+
+.col-resizer::after {
+  content: '';
+  width: 3px;
+  height: 36px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  transition: background-color 0.15s ease, height 0.15s ease;
+}
+
+.col-resizer:hover::after,
+.col-resizer:focus-visible::after {
+  background: var(--accent);
+  height: 56px;
+}
+
+.preview-box--empty {
+  padding: 8px 12px;
+}
+
+.preview-box--empty .preview-header {
+  margin-bottom: 0;
+  flex-wrap: nowrap;
+}
+
+.preview-empty-note {
+  font-size: 0.8rem;
+  color: var(--ink-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .details-grid {
@@ -975,14 +1046,25 @@ select {
 
   .workspace-grid,
   .details-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: 1fr !important;
     padding: 18px;
     gap: 18px;
   }
 
-  .workspace-col {
+  .col-resizer {
+    display: none;
+  }
+
+  .workspace-col,
+  .workspace-col--narrow,
+  .workspace-col--wide {
+    min-width: 0;
     height: auto;
     overflow-y: visible;
+  }
+
+  .panel-actions--pinned {
+    position: static;
   }
 
   .panel {
