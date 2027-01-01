@@ -983,6 +983,16 @@ export default function App() {
                   aria-label="Requirement status"
                 >
                   <span className="segmented-status-label">Requirement status</span>
+                  <button
+                    type="button"
+                    className="segment-btn segment-btn--all"
+                    aria-pressed={briefFilter === 'all'}
+                    onClick={() => setBriefFilter('all')}
+                  >
+                    <span>
+                      Show all ({buckets.safeToStart.length + buckets.waitingOnAnswer.length})
+                    </span>
+                  </button>
                   {(
                     [
                       ['confirmed', 'Confirmed', counts.confirmed],
